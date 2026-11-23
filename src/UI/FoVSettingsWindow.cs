@@ -16,6 +16,7 @@ namespace TSDynamicFoV.UI
         public bool RendererAttached;
         public float CurrentWeight;
         public int ActiveSourceCount;
+        public bool UsesVisionLimit;
         public string ActiveSourceNames = "—";
         public double LastCaptureMs;
         public int TotalCaptures;
@@ -305,10 +306,6 @@ namespace TSDynamicFoV.UI
                 _settings.GmPreviewSelected.Value,
                 " Превью в режиме ГМ (по выбранной мини)");
 
-            _settings.UseCreatureVisionRange.Value = GUILayout.Toggle(
-                _settings.UseCreatureVisionRange.Value,
-                " Брать дальность миниатры (TaleSpire Range)");
-
             float defRange = _settings.DefaultVisionRangeTiles.Value;
             int feet = Mathf.RoundToInt(defRange * 5f);
             _settings.DefaultVisionRangeTiles.Value = DrawSliderRow(
@@ -317,6 +314,9 @@ namespace TSDynamicFoV.UI
                 4f,
                 60f,
                 0.5f);
+
+            if (_snapshot.UsesVisionLimit)
+                GUILayout.Label("Toggle Vision Limit активен для источника. Используется дальность миниатюры.", _mutedStyle);
 
             _settings.RangeFadeTiles.Value = DrawSliderRow(
                 $"Затухание границы: {_settings.RangeFadeTiles.Value:0.0} тайл.",
@@ -410,6 +410,15 @@ namespace TSDynamicFoV.UI
             DrawResolutionButton("1024", CubemapResolutionOption.Res1024, currentRes);
             GUILayout.EndHorizontal();
 
+            GUILayout.Label("Обновление при движении", _mutedStyle);
+            DragUpdateMode dragMode = _settings.DragMode.Value;
+            GUILayout.BeginHorizontal();
+            DrawDragModeButton("При стопе", DragUpdateMode.OnStop, dragMode);
+            DrawDragModeButton("15 Гц", DragUpdateMode.Reduced, dragMode);
+            DrawDragModeButton("30 Гц", DragUpdateMode.Smooth, dragMode);
+            DrawDragModeButton("Сразу", DragUpdateMode.Immediate, dragMode);
+            GUILayout.EndHorizontal();
+
             GUILayout.EndVertical();
         }
 
@@ -446,6 +455,12 @@ namespace TSDynamicFoV.UI
         {
             if (GUILayout.Button(label, quality == current ? _activeButtonStyle : _buttonStyle))
                 _settings.PcfQualityMode.Value = quality;
+        }
+
+        private void DrawDragModeButton(string label, DragUpdateMode mode, DragUpdateMode current)
+        {
+            if (GUILayout.Button(label, mode == current ? _activeButtonStyle : _buttonStyle))
+                _settings.DragMode.Value = mode;
         }
 
         private void DrawResolutionButton(string label, CubemapResolutionOption res, CubemapResolutionOption current)

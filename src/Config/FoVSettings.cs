@@ -12,6 +12,14 @@ namespace TSDynamicFoV.Config
         ActiveParty = 3
     }
 
+    public enum DragUpdateMode
+    {
+        Smooth = 0,
+        Reduced = 1,
+        OnStop = 2,
+        Immediate = 3
+    }
+
     public enum PcfQuality
     {
         Fast1Tap = 0,
@@ -44,7 +52,6 @@ namespace TSDynamicFoV.Config
 
         public ConfigEntry<VisionSourceMode> SourceMode { get; }
         public ConfigEntry<bool> GmPreviewSelected { get; }
-        public ConfigEntry<bool> UseCreatureVisionRange { get; }
         public ConfigEntry<float> DefaultVisionRangeTiles { get; }
         public ConfigEntry<float> CaptureRangeTiles { get; }
         public ConfigEntry<float> RangeFadeTiles { get; }
@@ -66,6 +73,7 @@ namespace TSDynamicFoV.Config
 
         public ConfigEntry<CubemapResolutionOption> CubemapResolution { get; }
         public ConfigEntry<int> MaxCapturesPerFrame { get; }
+        public ConfigEntry<DragUpdateMode> DragMode { get; }
         public ConfigEntry<float> FadeSpeed { get; }
 
         public FoVSettings(ConfigFile config)
@@ -118,22 +126,16 @@ namespace TSDynamicFoV.Config
                 true,
                 "В режиме ГМ (при SourceMode = Auto) показывать FoV от имени выбранной миниатюры.");
 
-            UseCreatureVisionRange = config.Bind(
-                "Источники зрения",
-                "UseCreatureVisionRange",
-                false,
-                "Использовать дальность обзора из параметров миниатюры TaleSpire вместо дальности по умолчанию.");
-
             DefaultVisionRangeTiles = config.Bind(
                 "Источники зрения",
                 "DefaultVisionRangeTiles",
-                24f,
+                60f,
                 new ConfigDescription("Дальность зрения по умолчанию (в тайлах; 1 тайл = 5 футов).", new AcceptableValueRange<float>(4f, 60f)));
 
             CaptureRangeTiles = config.Bind(
                 "Источники зрения",
                 "CaptureRangeTiles",
-                30f,
+                60f,
                 new ConfigDescription("Максимальный радиус захвата depth-cubemap (в тайлах).", new AcceptableValueRange<float>(10f, 60f)));
 
             RangeFadeTiles = config.Bind(
@@ -145,24 +147,24 @@ namespace TSDynamicFoV.Config
             ShadowDarkness = config.Bind(
                 "Внешний вид теней",
                 "ShadowDarkness",
-                0.82f,
+                1f,
                 new ConfigDescription("Затемнение зон вне поля зрения (0 — без затемнения, 1 — полная тьма).", new AcceptableValueRange<float>(0f, 1f)));
 
             ShadowDesaturation = config.Bind(
                 "Внешний вид теней",
                 "ShadowDesaturation",
-                0.75f,
+                0f,
                 new ConfigDescription("Обесцвечивание зон вне поля зрения (0 — цветное, 1 — ч/б).", new AcceptableValueRange<float>(0f, 1f)));
 
             ShadowTintR = config.Bind("Внешний вид теней", "ShadowTintR", 0.35f, new ConfigDescription("Красный канал оттенка тени.", new AcceptableValueRange<float>(0f, 1f)));
             ShadowTintG = config.Bind("Внешний вид теней", "ShadowTintG", 0.45f, new ConfigDescription("Зелёный канал оттенка тени.", new AcceptableValueRange<float>(0f, 1f)));
             ShadowTintB = config.Bind("Внешний вид теней", "ShadowTintB", 0.68f, new ConfigDescription("Синий канал оттенка тени.", new AcceptableValueRange<float>(0f, 1f)));
-            ShadowTintA = config.Bind("Внешний вид теней", "ShadowTintA", 0.55f, new ConfigDescription("Интенсивность оттенка тени.", new AcceptableValueRange<float>(0f, 1f)));
+            ShadowTintA = config.Bind("Внешний вид теней", "ShadowTintA", 0f, new ConfigDescription("Интенсивность оттенка тени.", new AcceptableValueRange<float>(0f, 1f)));
 
             DepthBias = config.Bind(
                 "Точность и края",
                 "DepthBias",
-                0.32f,
+                0.02f,
                 new ConfigDescription("Базовое смещение глубины (помогает избегать артефактов на самих стенах).", new AcceptableValueRange<float>(0.02f, 1.2f)));
 
             SlopeBias = config.Bind(
@@ -174,7 +176,7 @@ namespace TSDynamicFoV.Config
             EdgeSoftness = config.Bind(
                 "Точность и края",
                 "EdgeSoftness",
-                0.25f,
+                0.02f,
                 new ConfigDescription("Мягкость перехода границы тени по глубине (в тайлах).", new AcceptableValueRange<float>(0.02f, 1.5f)));
 
             PcfQualityMode = config.Bind(
@@ -186,7 +188,7 @@ namespace TSDynamicFoV.Config
             PcfRadius = config.Bind(
                 "Точность и края",
                 "PcfRadius",
-                0.0045f,
+                0.02f,
                 new ConfigDescription("Угловой радиус выборки PCF для размытия краёв тени (в радианах).", new AcceptableValueRange<float>(0.0005f, 0.02f)));
 
             SelfRevealRadius = config.Bind(
@@ -204,7 +206,7 @@ namespace TSDynamicFoV.Config
             CubemapResolution = config.Bind(
                 "Производительность",
                 "CubemapResolution",
-                CubemapResolutionOption.Res512,
+                CubemapResolutionOption.Res1024,
                 "Разрешение каждой грани depth-cubemap (256, 512, 1024).");
 
             MaxCapturesPerFrame = config.Bind(
@@ -213,11 +215,39 @@ namespace TSDynamicFoV.Config
                 2,
                 new ConfigDescription("Максимум перерисовок cubemap за один кадр при движении нескольких миниатюр.", new AcceptableValueRange<int>(1, 6)));
 
+            DragMode = config.Bind(
+                "Производительность",
+                "DragUpdateMode",
+                DragUpdateMode.Smooth,
+                "Частота захвата при движении: Smooth (до 30 Гц), Reduced (до 15 Гц), OnStop, Immediate.");
+
             FadeSpeed = config.Bind(
                 "Производительность",
                 "FadeSpeed",
                 8.0f,
                 new ConfigDescription("Скорость плавного включения/выключения эффекта FoV.", new AcceptableValueRange<float>(1f, 30f)));
+
+            var migratedDefaults = config.Bind(
+                "Общие", "MigratedDefaultsV012", false, "Служебный флаг миграции базовых настроек v0.1.2.");
+            if (!migratedDefaults.Value)
+            {
+                MigrateDefault(DefaultVisionRangeTiles, 24f);
+                MigrateDefault(CaptureRangeTiles, 30f);
+                MigrateDefault(ShadowDarkness, 0.82f);
+                MigrateDefault(ShadowDesaturation, 0.75f);
+                MigrateDefault(ShadowTintA, 0.55f);
+                MigrateDefault(EdgeSoftness, 0.25f);
+                MigrateDefault(DepthBias, 0.32f);
+                MigrateDefault(PcfRadius, 0.0045f);
+                MigrateDefault(CubemapResolution, CubemapResolutionOption.Res512);
+                migratedDefaults.Value = true;
+            }
+        }
+
+        private static void MigrateDefault<T>(ConfigEntry<T> entry, T oldDefault)
+        {
+            if (System.Collections.Generic.EqualityComparer<T>.Default.Equals(entry.Value, oldDefault))
+                entry.Value = (T)entry.DefaultValue;
         }
 
         public float ClampedDefaultVisionRange => Mathf.Clamp(DefaultVisionRangeTiles.Value, 4f, 60f);
@@ -275,18 +305,18 @@ namespace TSDynamicFoV.Config
             SettingsHotkey.Value = KeyCode.End;
             SourceMode.Value = VisionSourceMode.Auto;
             GmPreviewSelected.Value = true;
-            UseCreatureVisionRange.Value = false;
-            DefaultVisionRangeTiles.Value = 24f;
-            CaptureRangeTiles.Value = 30f;
+            DefaultVisionRangeTiles.Value = 60f;
+            CaptureRangeTiles.Value = 60f;
             RangeFadeTiles.Value = 2.5f;
-            ApplyPreset(FoVPreset.Foundry);
-            DepthBias.Value = 0.32f;
+            SetVisualParams(1f, 0f, 0.35f, 0.45f, 0.68f, 0f, 0.02f);
+            DepthBias.Value = 0.02f;
             SlopeBias.Value = 0.015f;
             PcfQualityMode.Value = PcfQuality.Smooth9Tap;
-            PcfRadius.Value = 0.0045f;
+            PcfRadius.Value = 0.02f;
             SelfRevealRadius.Value = 0.65f;
             EyeHeightOffset.Value = 0.0f;
-            CubemapResolution.Value = CubemapResolutionOption.Res512;
+            CubemapResolution.Value = CubemapResolutionOption.Res1024;
+            DragMode.Value = DragUpdateMode.Smooth;
             MaxCapturesPerFrame.Value = 2;
             FadeSpeed.Value = 8.0f;
         }

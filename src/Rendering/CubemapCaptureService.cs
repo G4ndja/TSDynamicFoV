@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using BepInEx.Logging;
+using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
 using Unity.Mathematics;
 using UnityEngine;
@@ -25,6 +26,9 @@ namespace TSDynamicFoV.Rendering
             public Vector3 CapturedEyePos;
             public int CapturedBoardCounter;
             public float CapturedRange;
+            public Vector3 LastLiveEyePos;
+            public double LastMotionTime;
+            public double LastAttemptTime;
             public bool IsValid;
             public bool Dirty;
             public int LastUsedFrame;
@@ -34,6 +38,9 @@ namespace TSDynamicFoV.Rendering
         private readonly int[] _sourceToSlot = new int[MaxSlots];
         private readonly bool[] _slotClaimed = new bool[MaxSlots];
         private readonly List<int> _dirtyCaptureOrder = new List<int>(MaxSlots);
+        private readonly List<int> _movingCaptureOrder = new List<int>(MaxSlots);
+        private readonly Comparison<int> _compareCapturePriority;
+        private readonly float[] _captureRanges = new float[MaxSlots];
         private readonly Stopwatch _stopwatch = new Stopwatch();
 
         private Camera _captureCamera;
@@ -46,6 +53,7 @@ namespace TSDynamicFoV.Rendering
         private RenderTexture _scratchCubemap;
         private RenderTexture _cubeArray;
         private int _currentResolution;
+        private int _slotCapacity;
         private int _frameCounter;
         private bool _resourcesInitialized;
 
@@ -60,6 +68,7 @@ namespace TSDynamicFoV.Rendering
 
         public CubemapCaptureService()
         {
+            _compareCapturePriority = CompareCapturePriority;
             for (int i = 0; i < MaxSlots; i++)
                 _slots[i] = new SlotState();
         }
@@ -93,6 +102,7 @@ namespace TSDynamicFoV.Rendering
             float selfRevealRadius,
             int resolution,
             int maxCapturesPerFrame,
+            DragUpdateMode dragMode,
             ManualLogSource logger)
         {
             _frameCounter++;
@@ -102,43 +112,51 @@ namespace TSDynamicFoV.Rendering
             if (activeSources == null || activeSources.Count == 0 || boardPresentation == null)
                 return;
 
-            if (!EnsureResources(resolution, logger))
+            int sourceCount = Math.Min(activeSources.Count, MaxSlots);
+            if (!EnsureResources(resolution, sourceCount, logger))
                 return;
 
-            int sourceCount = Math.Min(activeSources.Count, MaxSlots);
             AssignStableSlots(activeSources, sourceCount);
 
+            double now = Time.unscaledTimeAsDouble;
             _dirtyCaptureOrder.Clear();
+            _movingCaptureOrder.Clear();
             for (int i = 0; i < sourceCount; i++)
             {
                 int slotIdx = _sourceToSlot[i];
                 SlotState slot = _slots[slotIdx];
                 ResolvedVisionSource src = activeSources[i];
 
-                bool dirty = !slot.IsValid
-                    || slot.Dirty
-                    || !string.Equals(slot.CreatureId, src.Id, StringComparison.OrdinalIgnoreCase)
-                    || FoVLogic.NeedsRecapture(
-                        slot.CapturedEyePos.x, slot.CapturedEyePos.y, slot.CapturedEyePos.z,
-                        src.EyeX, src.EyeY, src.EyeZ,
-                        slot.CapturedBoardCounter, boardCounter,
-                        slot.CapturedRange, captureRange);
+                Vector3 liveEyePos = new Vector3(src.EyeX, src.EyeY, src.EyeZ);
+                if (!slot.IsValid || (slot.LastLiveEyePos - liveEyePos).sqrMagnitude > 0.000001f)
+                {
+                    slot.LastMotionTime = now;
+                    slot.LastLiveEyePos = liveEyePos;
+                }
 
-                if (dirty)
+                float sourceCaptureRange = FoVLogic.ComputeEffectiveCaptureRange(captureRange, src.EffectiveRangeTiles);
+                _captureRanges[i] = sourceCaptureRange;
+                if (!slot.IsValid || slot.Dirty || slot.CapturedBoardCounter != boardCounter ||
+                    Math.Abs(slot.CapturedRange - sourceCaptureRange) > 0.01f)
+                {
                     _dirtyCaptureOrder.Add(i);
+                }
+                else if (FoVLogic.ShouldCaptureMovement(
+                    dragMode, (slot.CapturedEyePos - liveEyePos).sqrMagnitude,
+                    now - slot.LastMotionTime, now - slot.LastAttemptTime))
+                {
+                    _movingCaptureOrder.Add(i);
+                }
             }
 
-            // Capture never-validated slots first so newly visible sources appear immediately
-            _dirtyCaptureOrder.Sort((a, b) =>
-            {
-                bool aValid = _slots[_sourceToSlot[a]].IsValid;
-                bool bValid = _slots[_sourceToSlot[b]].IsValid;
-                if (aValid == bValid)
-                    return a.CompareTo(b);
-                return aValid ? 1 : -1;
-            });
-
-            PendingDirtyCount = _dirtyCaptureOrder.Count;
+            _dirtyCaptureOrder.Sort(_compareCapturePriority);
+            _movingCaptureOrder.Sort(_compareCapturePriority);
+            PendingDirtyCount = _dirtyCaptureOrder.Count + _movingCaptureOrder.Count;
+            // Limit movement work to one full cubemap per frame in the throttled modes.
+            if (dragMode == DragUpdateMode.Immediate)
+                _dirtyCaptureOrder.AddRange(_movingCaptureOrder);
+            else if (_dirtyCaptureOrder.Count == 0 && _movingCaptureOrder.Count > 0)
+                _dirtyCaptureOrder.Add(_movingCaptureOrder[0]);
             int budget = Math.Max(1, maxCapturesPerFrame);
             int capturesToRun = Math.Min(budget, _dirtyCaptureOrder.Count);
 
@@ -150,7 +168,8 @@ namespace TSDynamicFoV.Rendering
                     int srcIdx = _dirtyCaptureOrder[k];
                     int slotIdx = _sourceToSlot[srcIdx];
                     ResolvedVisionSource src = activeSources[srcIdx];
-                    if (CaptureSlot(slotIdx, src, boardPresentation, boardCounter, captureRange, logger))
+                    _slots[slotIdx].LastAttemptTime = now;
+                    if (CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger))
                     {
                         TotalCaptures++;
                         PendingDirtyCount--;
@@ -173,7 +192,7 @@ namespace TSDynamicFoV.Rendering
                     slot.CapturedEyePos.x,
                     slot.CapturedEyePos.y,
                     slot.CapturedEyePos.z,
-                    src.EffectiveRangeTiles);
+                    Mathf.Min(src.EffectiveRangeTiles, slot.CapturedRange));
 
                 PackedParams[packed] = new Vector4(
                     slotIdx,
@@ -187,16 +206,24 @@ namespace TSDynamicFoV.Rendering
             ValidSourceCount = packed;
         }
 
+        private int CompareCapturePriority(int left, int right)
+        {
+            SlotState a = _slots[_sourceToSlot[left]];
+            SlotState b = _slots[_sourceToSlot[right]];
+            int validity = a.IsValid.CompareTo(b.IsValid);
+            return validity != 0 ? validity : a.LastAttemptTime.CompareTo(b.LastAttemptTime);
+        }
+
         private void AssignStableSlots(IReadOnlyList<ResolvedVisionSource> activeSources, int sourceCount)
         {
-            for (int s = 0; s < MaxSlots; s++)
+            for (int s = 0; s < _slotCapacity; s++)
                 _slotClaimed[s] = false;
 
             for (int i = 0; i < sourceCount; i++)
             {
                 _sourceToSlot[i] = -1;
                 string id = activeSources[i].Id;
-                for (int s = 0; s < MaxSlots; s++)
+                for (int s = 0; s < _slotCapacity; s++)
                 {
                     if (!_slotClaimed[s] &&
                         string.Equals(_slots[s].CreatureId, id, StringComparison.OrdinalIgnoreCase))
@@ -223,12 +250,13 @@ namespace TSDynamicFoV.Rendering
                 slot.IsValid = false;
                 slot.Dirty = true;
                 slot.LastUsedFrame = _frameCounter;
+                slot.LastAttemptTime = double.NegativeInfinity;
             }
         }
 
         private int FindFreeOrLruSlot()
         {
-            for (int s = 0; s < MaxSlots; s++)
+            for (int s = 0; s < _slotCapacity; s++)
             {
                 if (!_slotClaimed[s] && string.IsNullOrEmpty(_slots[s].CreatureId))
                     return s;
@@ -236,7 +264,7 @@ namespace TSDynamicFoV.Rendering
 
             int bestSlot = 0;
             int oldestFrame = int.MaxValue;
-            for (int s = 0; s < MaxSlots; s++)
+            for (int s = 0; s < _slotCapacity; s++)
             {
                 if (_slotClaimed[s])
                     continue;
@@ -313,7 +341,7 @@ namespace TSDynamicFoV.Rendering
             }
         }
 
-        private bool EnsureResources(int resolution, ManualLogSource logger)
+        private bool EnsureResources(int resolution, int sourceCount, ManualLogSource logger)
         {
             if (!_resourcesInitialized)
             {
@@ -368,13 +396,17 @@ namespace TSDynamicFoV.Rendering
                 logger?.LogInfo("Initialized TSDynamicFoV occluder capture camera and materials.");
             }
 
-            if (_currentResolution != resolution || _scratchCubemap == null || _cubeArray == null)
-                RebuildRenderTextures(resolution);
+            if (_currentResolution != resolution || _scratchCubemap == null || _cubeArray == null ||
+                !_scratchCubemap.IsCreated() || !_cubeArray.IsCreated() || sourceCount > _slotCapacity)
+            {
+                int capacity = _currentResolution == resolution ? Math.Max(_slotCapacity, sourceCount) : sourceCount;
+                return RebuildRenderTextures(resolution, capacity);
+            }
 
-            return _scratchCubemap != null && _cubeArray != null;
+            return true;
         }
 
-        private void RebuildRenderTextures(int resolution)
+        private bool RebuildRenderTextures(int resolution, int capacity)
         {
             ReleaseRenderTextures();
 
@@ -390,14 +422,12 @@ namespace TSDynamicFoV.Rendering
                 bindTextureMS = false,
                 antiAliasing = 1
             };
-            _scratchCubemap.Create();
-
             var arrayDesc = new RenderTextureDescriptor(resolution, resolution)
             {
                 graphicsFormat = GraphicsFormat.R32G32_SFloat,
                 depthBufferBits = 0,
                 dimension = TextureDimension.CubeArray,
-                volumeDepth = MaxSlots * 6,
+                volumeDepth = capacity * 6,
                 msaaSamples = 1,
                 sRGB = false,
                 useMipMap = false,
@@ -411,12 +441,17 @@ namespace TSDynamicFoV.Rendering
                 filterMode = FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp
             };
-            _cubeArray.Create();
+            if (!_scratchCubemap.Create() || !_cubeArray.Create())
+            {
+                LastError = $"Не удалось выделить cubemap {resolution} для {capacity} источников";
+                ReleaseRenderTextures();
+                return false;
+            }
 
             _currentResolution = resolution;
-            MarkAllDirty();
-            for (int i = 0; i < MaxSlots; i++)
-                _slots[i].IsValid = false;
+            _slotCapacity = capacity;
+            ResetBoardCache();
+            return true;
         }
 
         private void ReleaseRenderTextures()

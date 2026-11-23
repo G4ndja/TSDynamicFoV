@@ -8,6 +8,8 @@ using TSDynamicFoV.Core;
 
 namespace TSDynamicFoV.Config
 {
+    public enum DragUpdateMode { Smooth, Reduced, OnStop, Immediate }
+
     public enum VisionSourceMode
     {
         Auto = 0,
@@ -37,6 +39,7 @@ namespace VerifyDynamicFoV
             TestMaxSourcesCapAndDedup();
             TestRangeClampingAndHelpers();
             TestNeedsRecapture();
+            TestMovementCapture();
             TestHotkeyRebindHelper();
             TestLoginFormatter();
             TestBuiltAssemblyEmbeddedBundle(args);
@@ -62,7 +65,7 @@ namespace VerifyDynamicFoV
             var output = new List<ResolvedVisionSource>();
 
             // Player Auto: selects visible owned creatures, prioritizing selected
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 2, "Player Auto should select 2 visible owned creatures");
             Assert(output[0].Id == "id-2", "Selected owned creature should come first");
             Assert(output[1].Id == "id-1", "Second owned creature should be id-1");
@@ -71,18 +74,18 @@ namespace VerifyDynamicFoV
             // Player Auto fallback when player owns no creatures
             var nonOwned = new List<VisionCandidate>
             {
-                new VisionCandidate("id-a", "NPC", 0f, 1f, 0f, isSelected: true, isOwnedOrControlled: false, isInActiveParty: false, isHidden: false, nativeRangeTiles: 12f, hasNativeRange: true)
+                new VisionCandidate("id-a", "NPC", 0f, 1f, 0f, isSelected: true, isOwnedOrControlled: false, isInActiveParty: false, isHidden: false, nativeRangeTiles: 12f, hasNativeRange: true, isVisionLimitActive: true)
             };
-            FoVLogic.SelectActiveSources(nonOwned, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, useCreatureVisionRange: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(nonOwned, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 1 && output[0].Id == "id-a", "Player Auto fallback should use selected non-hidden creature");
             Assert(Math.Abs(output[0].EffectiveRangeTiles - 12f) < 0.001f, "Native range should apply when UseCreatureVisionRange is true");
 
             // GM Auto with GmPreviewSelected = true -> only selected
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: true, gmPreviewSelected: true, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: true, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 1 && output[0].Id == "id-2", "GM Auto preview should select only selected creature");
 
             // GM Auto with GmPreviewSelected = false -> empty
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: true, gmPreviewSelected: false, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.Auto, isGmMode: true, gmPreviewSelected: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 0, "GM Auto without preview should yield 0 sources");
         }
 
@@ -92,15 +95,15 @@ namespace VerifyDynamicFoV
             var output = new List<ResolvedVisionSource>();
 
             // SelectedOnly
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.SelectedOnly, isGmMode: false, gmPreviewSelected: false, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.SelectedOnly, isGmMode: false, gmPreviewSelected: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 1 && output[0].Id == "id-2", "SelectedOnly should select id-2");
 
             // OwnedCreatures in GM mode includes hidden owned creature
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.OwnedCreatures, isGmMode: true, gmPreviewSelected: true, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.OwnedCreatures, isGmMode: true, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 3 && output[0].Id == "id-2", "OwnedCreatures in GM mode includes hidden owned id-3");
 
             // ActiveParty in Player mode skips hidden
-            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.ActiveParty, isGmMode: false, gmPreviewSelected: true, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.ActiveParty, isGmMode: false, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(output.Count == 3, "ActiveParty in Player mode should include 3 visible party members (id-2, id-1, id-4)");
             Assert(output[0].Id == "id-2", "Selected party member should be prioritized first");
         }
@@ -123,7 +126,7 @@ namespace VerifyDynamicFoV
             }
 
             var output = new List<ResolvedVisionSource>();
-            FoVLogic.SelectActiveSources(list, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, useCreatureVisionRange: false, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 20, output);
+            FoVLogic.SelectActiveSources(list, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 20, output);
             Assert(output.Count == 12, $"Sources must be capped at {FoVLogic.MaxSupportedSources}, got {output.Count}");
             Assert(output[0].Id == "m-14", "Selected m-14 must survive 12-source cap at index 0");
 
@@ -136,22 +139,37 @@ namespace VerifyDynamicFoV
         {
             var list = new List<VisionCandidate>
             {
-                new VisionCandidate("r-1", "Far Sight", 0f, 1f, 0f, isSelected: true, isOwnedOrControlled: true, isInActiveParty: true, isHidden: false, nativeRangeTiles: 50f, hasNativeRange: true),
-                new VisionCandidate("r-2", "Blind", 1f, 1f, 0f, isSelected: false, isOwnedOrControlled: true, isInActiveParty: true, isHidden: false, nativeRangeTiles: 0.2f, hasNativeRange: true)
+                new VisionCandidate("r-1", "Far Sight", 0f, 1f, 0f, isSelected: true, isOwnedOrControlled: true, isInActiveParty: true, isHidden: false, nativeRangeTiles: 50f, hasNativeRange: true, isVisionLimitActive: true),
+                new VisionCandidate("r-2", "Blind", 1f, 1f, 0f, isSelected: false, isOwnedOrControlled: true, isInActiveParty: true, isHidden: false, nativeRangeTiles: 0.2f, hasNativeRange: true, isVisionLimitActive: true),
+                new VisionCandidate("r-3", "Unlimited", 2f, 1f, 0f, false, true, true, false, 12f, true)
             };
 
             var output = new List<ResolvedVisionSource>();
-            FoVLogic.SelectActiveSources(list, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, useCreatureVisionRange: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
+            FoVLogic.SelectActiveSources(list, VisionSourceMode.Auto, isGmMode: false, gmPreviewSelected: true, defaultRangeTiles: 24f, captureRangeTiles: 30f, maxSources: 12, output);
             Assert(Math.Abs(output[0].EffectiveRangeTiles - 30f) < 0.001f, "Vision range must clamp to captureRangeTiles");
             Assert(Math.Abs(output[1].EffectiveRangeTiles - 1.0f) < 0.001f, "Minimum clamped range should be 1.0");
 
-            Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(30f, 24f) - 30f) < 0.001f, "Capture range 30 with active 24 -> 30");
-            Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(20f, 28f) - 30f) < 0.001f, "Capture range expands to maxActive+2");
+            Assert(output[0].UsingVisionLimitRange, "Active Vision Limit uses native range");
+            Assert(!output[2].UsingVisionLimitRange && output[2].EffectiveRangeTiles == 24f, "Inactive Vision Limit uses default range");
+            Assert(FoVLogic.ComputeEffectiveCaptureRange(60f, 12f) == 14f, "Capture adds two tiles of padding");
+            Assert(FoVLogic.ComputeEffectiveCaptureRange(20f, 28f) == 20f, "Capture range honors the configured cap");
             Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(5f, 5f) - 10f) < 0.001f, "Capture range min clamp is 10");
             Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(60f, 60f) - 60f) < 0.001f, "Capture range max clamp is 60");
 
             Assert(FoVLogic.ComputeClearColorChannel(15f) >= 30f, "Clear channel >= 30 for small range");
             Assert(Math.Abs(FoVLogic.ComputeClearColorChannel(40f) - 60f) < 0.001f, "Clear channel scales 1.5x capture range");
+        }
+
+        private static void TestMovementCapture()
+        {
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.02), "Smooth mode waits for its interval");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.04), "Smooth mode updates during movement");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, 0.04), "Reduced mode uses a longer interval");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, 0.07), "Reduced mode eventually updates");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 1f, 0.04, 1), "OnStop skips active movement");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 0.001f, 0.09, 1), "OnStop refreshes the final position");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 0, 0.09, 1), "OnStop skips a position already captured");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Immediate, 1f, 0, 0), "Immediate mode has no interval");
         }
 
         private static void TestNeedsRecapture()

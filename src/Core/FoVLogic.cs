@@ -17,6 +17,7 @@ namespace TSDynamicFoV.Core
         public readonly bool IsHidden;
         public readonly float NativeRangeTiles;
         public readonly bool HasNativeRange;
+        public readonly bool IsVisionLimitActive;
 
         public VisionCandidate(
             string id,
@@ -29,7 +30,8 @@ namespace TSDynamicFoV.Core
             bool isInActiveParty,
             bool isHidden,
             float nativeRangeTiles,
-            bool hasNativeRange)
+            bool hasNativeRange,
+            bool isVisionLimitActive = false)
         {
             Id = id ?? string.Empty;
             Name = name ?? string.Empty;
@@ -42,6 +44,7 @@ namespace TSDynamicFoV.Core
             IsHidden = isHidden;
             NativeRangeTiles = nativeRangeTiles;
             HasNativeRange = hasNativeRange;
+            IsVisionLimitActive = isVisionLimitActive;
         }
     }
 
@@ -53,6 +56,7 @@ namespace TSDynamicFoV.Core
         public readonly float EyeY;
         public readonly float EyeZ;
         public readonly float EffectiveRangeTiles;
+        public readonly bool UsingVisionLimitRange;
 
         public ResolvedVisionSource(
             string id,
@@ -60,7 +64,8 @@ namespace TSDynamicFoV.Core
             float eyeX,
             float eyeY,
             float eyeZ,
-            float effectiveRangeTiles)
+            float effectiveRangeTiles,
+            bool usingVisionLimitRange)
         {
             Id = id ?? string.Empty;
             Name = name ?? string.Empty;
@@ -68,6 +73,7 @@ namespace TSDynamicFoV.Core
             EyeY = eyeY;
             EyeZ = eyeZ;
             EffectiveRangeTiles = effectiveRangeTiles;
+            UsingVisionLimitRange = usingVisionLimitRange;
         }
     }
 
@@ -84,7 +90,6 @@ namespace TSDynamicFoV.Core
             VisionSourceMode mode,
             bool isGmMode,
             bool gmPreviewSelected,
-            bool useCreatureVisionRange,
             float defaultRangeTiles,
             float captureRangeTiles,
             int maxSources,
@@ -98,36 +103,31 @@ namespace TSDynamicFoV.Core
                 return;
 
             int cap = Math.Min(maxSources, MaxSupportedSources);
-            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             switch (mode)
             {
                 case VisionSourceMode.SelectedOnly:
-                    AddMatching(candidates, seenIds, output, cap, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                    AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
                     break;
 
                 case VisionSourceMode.OwnedCreatures:
                     AddMatchingPrioritizingSelected(
                         candidates,
-                        seenIds,
                         output,
                         cap,
-                        useCreatureVisionRange,
                         defaultRangeTiles,
                         captureRangeTiles,
                         c => c.IsOwnedOrControlled && (!c.IsHidden || isGmMode));
 
                     if (output.Count == 0 && isGmMode && gmPreviewSelected)
-                        AddMatching(candidates, seenIds, output, cap, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                        AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
                     break;
 
                 case VisionSourceMode.ActiveParty:
                     AddMatchingPrioritizingSelected(
                         candidates,
-                        seenIds,
                         output,
                         cap,
-                        useCreatureVisionRange,
                         defaultRangeTiles,
                         captureRangeTiles,
                         c => c.IsInActiveParty && (!c.IsHidden || isGmMode));
@@ -138,22 +138,20 @@ namespace TSDynamicFoV.Core
                     if (isGmMode)
                     {
                         if (gmPreviewSelected)
-                            AddMatching(candidates, seenIds, output, cap, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
                     }
                     else
                     {
                         AddMatchingPrioritizingSelected(
                             candidates,
-                            seenIds,
                             output,
                             cap,
-                            useCreatureVisionRange,
                             defaultRangeTiles,
                             captureRangeTiles,
                             c => c.IsOwnedOrControlled && !c.IsHidden);
 
                         if (output.Count == 0)
-                            AddMatching(candidates, seenIds, output, cap, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && !c.IsHidden);
+                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && !c.IsHidden);
                     }
                     break;
             }
@@ -161,25 +159,21 @@ namespace TSDynamicFoV.Core
 
         private static void AddMatchingPrioritizingSelected(
             IReadOnlyList<VisionCandidate> candidates,
-            HashSet<string> seenIds,
             List<ResolvedVisionSource> output,
             int maxSources,
-            bool useCreatureVisionRange,
             float defaultRangeTiles,
             float captureRangeTiles,
             Func<VisionCandidate, bool> predicate)
         {
-            AddMatching(candidates, seenIds, output, maxSources, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && predicate(c));
+            AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && predicate(c));
             if (output.Count < maxSources)
-                AddMatching(candidates, seenIds, output, maxSources, useCreatureVisionRange, defaultRangeTiles, captureRangeTiles, predicate);
+                AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, predicate);
         }
 
         private static void AddMatching(
             IReadOnlyList<VisionCandidate> candidates,
-            HashSet<string> seenIds,
             List<ResolvedVisionSource> output,
             int maxSources,
-            bool useCreatureVisionRange,
             float defaultRangeTiles,
             float captureRangeTiles,
             Func<VisionCandidate, bool> predicate)
@@ -193,12 +187,20 @@ namespace TSDynamicFoV.Core
                 if (string.IsNullOrWhiteSpace(candidate.Id) || !predicate(candidate))
                     continue;
 
-                if (!seenIds.Add(candidate.Id))
+                bool seen = false;
+                for (int j = 0; j < output.Count; j++)
+                {
+                    if (string.Equals(output[j].Id, candidate.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen)
                     continue;
 
-                float range = useCreatureVisionRange && candidate.HasNativeRange && candidate.NativeRangeTiles > 0.1f
-                    ? candidate.NativeRangeTiles
-                    : defaultRangeTiles;
+                bool useNative = candidate.IsVisionLimitActive && candidate.HasNativeRange;
+                float range = useNative ? candidate.NativeRangeTiles : defaultRangeTiles;
 
                 float clampedCapture = Math.Max(1.0f, captureRangeTiles);
                 float effectiveRange = Math.Clamp(range, 1.0f, clampedCapture);
@@ -209,7 +211,8 @@ namespace TSDynamicFoV.Core
                     candidate.EyeX,
                     candidate.EyeY,
                     candidate.EyeZ,
-                    effectiveRange));
+                    effectiveRange,
+                    useNative));
             }
         }
 
@@ -241,8 +244,24 @@ namespace TSDynamicFoV.Core
 
         public static float ComputeEffectiveCaptureRange(float configuredCaptureRange, float maxActiveSourceRange)
         {
-            float target = Math.Max(configuredCaptureRange, maxActiveSourceRange + 2.0f);
-            return Math.Clamp(target, 10.0f, 60.0f);
+            return Math.Clamp(maxActiveSourceRange + 2f, 10f, Math.Clamp(configuredCaptureRange, 10f, 60f));
+        }
+
+        public static bool ShouldCaptureMovement(
+            DragUpdateMode mode, float distanceSq, double secondsSinceMotion, double secondsSinceCapture)
+        {
+            if (mode == DragUpdateMode.Immediate)
+                return distanceSq > 0.0025f;
+
+            if (secondsSinceMotion >= 0.08)
+                return distanceSq > 0.0001f;
+
+            return mode switch
+            {
+                DragUpdateMode.Smooth => distanceSq > 0.01f && secondsSinceCapture >= 1.0 / 30.0,
+                DragUpdateMode.Reduced => distanceSq > 0.0289f && secondsSinceCapture >= 1.0 / 15.0,
+                _ => false
+            };
         }
 
         public static float ComputeClearColorChannel(float captureRange)

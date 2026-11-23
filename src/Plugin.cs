@@ -16,7 +16,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "0.1.1";
+        public const string PluginVersion = "0.1.2";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -84,13 +84,14 @@ namespace TSDynamicFoV
             bool isGmMode = TaleSpireVisionBridge.IsLocalUserGm();
             int boardSyncCounter = TaleSpireVisionBridge.GetBoardSyncCounter();
 
-            TaleSpireVisionBridge.CollectVisionCandidates(_settings.ClampedEyeHeightOffset, _candidates);
+            VisionSourceMode sourceMode = _settings.SourceMode.Value;
+            TaleSpireVisionBridge.CollectVisionCandidates(
+                sourceMode, isGmMode, _settings.ClampedEyeHeightOffset, _settingsWindow.IsOpen, _candidates);
             FoVLogic.SelectActiveSources(
                 _candidates,
-                _settings.SourceMode.Value,
+                sourceMode,
                 isGmMode,
                 _settings.GmPreviewSelected.Value,
-                _settings.UseCreatureVisionRange.Value,
                 _settings.ClampedDefaultVisionRange,
                 _settings.ClampedCaptureRange,
                 FoVLogic.MaxSupportedSources,
@@ -103,27 +104,17 @@ namespace TSDynamicFoV
 
             if (targetEnabled)
             {
-                float maxActiveRange = 0f;
-                for (int i = 0; i < _activeSources.Count; i++)
-                {
-                    if (_activeSources[i].EffectiveRangeTiles > maxActiveRange)
-                        maxActiveRange = _activeSources[i].EffectiveRangeTiles;
-                }
-
-                float effectiveCaptureRange = FoVLogic.ComputeEffectiveCaptureRange(
-                    _settings.ClampedCaptureRange,
-                    maxActiveRange);
-
                 BoardPresentation boardPresentation = TaleSpireVisionBridge.GetBoardPresentation();
                 _captureService.UpdateCaptures(
                     _activeSources,
                     boardPresentation,
                     boardSyncCounter,
-                    effectiveCaptureRange,
+                    _settings.ClampedCaptureRange,
                     _settings.ClampedRangeFade,
                     _settings.ClampedSelfRevealRadius,
                     _settings.GetCubemapResolutionPixels(),
                     _settings.ClampedMaxCapturesPerFrame,
+                    _settings.DragMode.Value,
                     Logger);
             }
 
@@ -166,6 +157,7 @@ namespace TSDynamicFoV
 
         private void OnCurrentBoardChanged()
         {
+            TaleSpireVisionBridge.ClearCaches();
             _captureService?.ResetBoardCache();
             RefreshBoardPresentationHook();
         }
@@ -225,7 +217,8 @@ namespace TSDynamicFoV
             _diagnostics.ShaderStatus = _shaderLoader != null ? _shaderLoader.StatusMessage : "null";
             _diagnostics.RendererAttached = _renderer != null && _renderer.IsAttached;
             _diagnostics.CurrentWeight = _currentWeight;
-            _diagnostics.ActiveSourceCount = _activeSources.Count;
+            _diagnostics.ActiveSourceCount = boardReady ? _activeSources.Count : 0;
+            _diagnostics.UsesVisionLimit = boardReady && _activeSources.Exists(source => source.UsingVisionLimitRange);
             _diagnostics.LastCaptureMs = _captureService != null ? _captureService.LastCaptureMs : 0d;
             _diagnostics.TotalCaptures = _captureService != null ? _captureService.TotalCaptures : 0;
             _diagnostics.PendingDirtyCount = _captureService != null ? _captureService.PendingDirtyCount : 0;

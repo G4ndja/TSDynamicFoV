@@ -1,6 +1,6 @@
-using System;
-using System.Collections.Generic;
 using Bounce.Unmanaged;
+using System.Collections.Generic;
+using TSDynamicFoV.Config;
 using TMPro;
 using TSDynamicFoV.Core;
 using UnityEngine;
@@ -81,109 +81,121 @@ namespace TSDynamicFoV.TaleSpire
             }
         }
 
-        public static void CollectVisionCandidates(float eyeHeightOffset, List<VisionCandidate> buffer)
-        {
-            if (buffer == null)
-                throw new ArgumentNullException(nameof(buffer));
+        private static readonly Dictionary<NGuid, string> CreatureIds = new Dictionary<NGuid, string>();
+        private static readonly System.Reflection.FieldInfo CreatureOwnersField =
+            typeof(CreatureManager).GetField("_creatureToOwnersMap",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
 
+        public static void ClearCaches() => CreatureIds.Clear();
+
+        public static void CollectVisionCandidates(
+            VisionSourceMode mode, bool isGmMode, float eyeHeightOffset, bool includeNames, List<VisionCandidate> buffer)
+        {
             buffer.Clear();
+            if (!CreaturePresenter.HasInstance || !LocalClient.HasInstance)
+                return;
 
             try
             {
-                if (!CreaturePresenter.HasInstance)
+                CreatureGuid selected = LocalClient.SelectedCreatureId;
+                PlayerGuid player = LocalPlayer.Id;
+                VisionLimitManager.TryGetInstance(out var visionLimit);
+                bool localLimited = visionLimit != null && visionLimit.GetPlayerVisionLimitState(player);
+                var owners = isGmMode && visionLimit != null && !localLimited
+                    ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
+                    : null;
+
+                if (mode == VisionSourceMode.SelectedOnly || (mode == VisionSourceMode.Auto && isGmMode))
+                {
+                    if (selected.Value != NGuid.Empty && CreaturePresenter.TryGetAsset(selected, out var asset))
+                        AddCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
+                            owners, eyeHeightOffset, includeNames, buffer);
                     return;
-
-                bool hasLocalClient = LocalClient.HasInstance;
-                CreatureGuid selectedId = hasLocalClient ? LocalClient.SelectedCreatureId : default;
-                PlayerGuid localPlayerId = default;
-                try
-                {
-                    localPlayerId = LocalPlayer.Id;
-                }
-                catch
-                {
-                    localPlayerId = default;
                 }
 
-                bool hasCreatureManager = CreatureManager.HasInstance;
-                var assets = CreaturePresenter.GetTempReadOnlyViewOfAllCreatureAssets();
-
-                foreach (var asset in assets)
+                foreach (var asset in CreaturePresenter.GetTempReadOnlyViewOfAllCreatureAssets())
                 {
-                    if (asset == null || asset.CreatureId.Value == NGuid.Empty)
-                        continue;
-
-                    CreatureGuid cid = asset.CreatureId;
-                    bool isSelected = selectedId.Value != NGuid.Empty && cid == selectedId;
-
-                    bool isOwned = false;
-                    try
-                    {
-                        if (hasLocalClient && LocalClient.HasControlOfCreature(cid))
-                            isOwned = true;
-                        else if (localPlayerId.Value != NGuid.Empty &&
-                                 (CreatureManager.PlayerCanControlCreature(localPlayerId, cid) ||
-                                  CreatureManager.DoesPlayerOwnCreature(localPlayerId, cid)))
-                            isOwned = true;
-                    }
-                    catch
-                    {
-                        isOwned = false;
-                    }
-
-                    bool isParty = false;
-                    try
-                    {
-                        isParty = CreatureManager.CreatureIsInActiveParty(cid);
-                    }
-                    catch
-                    {
-                        isParty = false;
-                    }
-
-                    bool isHidden = false;
-                    float nativeRange = 0f;
-                    bool hasNativeRange = false;
-
-                    if (hasCreatureManager)
-                    {
-                        try
-                        {
-                            if (CreatureManager.TryGetCreatureData(cid, out CreatureDataV4 data))
-                            {
-                                isHidden = data.StateFlags.ExplicitlyHidden;
-                                nativeRange = data.GetRangeForActiveMorph().ToFloat();
-                                hasNativeRange = nativeRange > 0.1f;
-                            }
-                        }
-                        catch
-                        {
-                            // Ignore transient board-sync lookup errors
-                        }
-                    }
-
-                    Vector3 eyePos = ComputeEyeWorldPosition(asset, eyeHeightOffset);
-                    string idStr = cid.Value.ToString();
-                    string name = string.IsNullOrWhiteSpace(asset.Name) ? "Существо" : asset.Name.Trim();
-
-                    buffer.Add(new VisionCandidate(
-                        idStr,
-                        name,
-                        eyePos.x,
-                        eyePos.y,
-                        eyePos.z,
-                        isSelected,
-                        isOwned,
-                        isParty,
-                        isHidden,
-                        nativeRange,
-                        hasNativeRange));
+                    AddCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
+                        owners, eyeHeightOffset, includeNames, buffer);
                 }
             }
             catch
             {
-                // Ignore transient state during board load/unload
+                // Board data may be unavailable while a board is loading or unloading.
             }
+        }
+
+        private static void AddCandidate(
+            CreatureBoardAsset asset, CreatureGuid selected, PlayerGuid player, VisionSourceMode mode,
+            bool isGmMode, VisionLimitManager visionLimit, bool localLimited,
+            Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners, float eyeHeightOffset, bool includeNames,
+            List<VisionCandidate> buffer)
+        {
+            if (asset == null || asset.CreatureId.Value == NGuid.Empty)
+                return;
+
+            CreatureGuid id = asset.CreatureId;
+            bool isSelected = id == selected;
+            bool isOwned = (mode == VisionSourceMode.OwnedCreatures || (mode == VisionSourceMode.Auto && !isGmMode)) &&
+                (LocalClient.HasControlOfCreature(id) || (player.Value != NGuid.Empty &&
+                    (CreatureManager.PlayerCanControlCreature(player, id) || CreatureManager.DoesPlayerOwnCreature(player, id))));
+            bool isParty = mode == VisionSourceMode.ActiveParty && CreatureManager.CreatureIsInActiveParty(id);
+            if (!isSelected && !isOwned && !isParty)
+                return;
+
+            bool limited = localLimited || (isGmMode && visionLimit != null && AnyOwnerLimited(id, owners, visionLimit));
+            bool isHidden = false;
+            bool hasNativeRange = false;
+            float nativeRange = 0f;
+            if (CreatureManager.HasInstance && CreatureManager.TryGetCreatureData(id, out CreatureDataV4 data))
+            {
+                isHidden = data.StateFlags.ExplicitlyHidden;
+                if (limited)
+                {
+                    nativeRange = data.GetRangeForActiveMorph().ToFloat();
+                    hasNativeRange = nativeRange >= 0f && !float.IsInfinity(nativeRange);
+                }
+            }
+
+            Vector3 eye = ComputeEyeWorldPosition(asset, eyeHeightOffset);
+            if (!CreatureIds.TryGetValue(id.Value, out string textId))
+            {
+                textId = id.Value.ToString();
+                CreatureIds.Add(id.Value, textId);
+            }
+
+            string displayName = includeNames ? asset.Name : null;
+            if (includeNames)
+                displayName = string.IsNullOrWhiteSpace(displayName) ? "Существо" : displayName.Trim();
+
+            buffer.Add(new VisionCandidate(textId, displayName, eye.x, eye.y, eye.z, isSelected, isOwned,
+                isParty, isHidden, nativeRange, hasNativeRange, limited));
+        }
+
+        private static bool AnyOwnerLimited(
+            CreatureGuid id, Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners, VisionLimitManager visionLimit)
+        {
+            if (owners != null)
+            {
+                if (!owners.TryGetValue(id, out var keys))
+                    return false;
+
+                foreach (PlayerGuid key in keys)
+                {
+                    if (visionLimit.GetPlayerVisionLimitState(key))
+                        return true;
+                }
+            }
+            else if (CreatureManager.TryGetCreaturesKeysIds(id, out PlayerGuid[] fallbackKeys))
+            {
+                foreach (PlayerGuid key in fallbackKeys)
+                {
+                    if (visionLimit.GetPlayerVisionLimitState(key))
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         private static Vector3 ComputeEyeWorldPosition(CreatureBoardAsset asset, float eyeHeightOffset)
