@@ -195,6 +195,12 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
             sampler2D _FoVMask;
             float4 _FoVMaskSize; // width, height, inverse width, inverse height
+            float2 _FoVMaskPhase;
+            sampler2D _FoVHistory;
+            sampler2D _FoVHistoryOutput;
+            float4x4 _FoVPrevViewProjection;
+            float4 _FoVPrevViewDepth;
+            float2 _FoVHistoryBlend; // frame weight, maximum visibility correction
 
             bool IsSky(float depth)
             {
@@ -346,7 +352,8 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 // A mask texel centered between two depth texels can otherwise sample
                 // one triangle's depth and reconstruct a position on the other.
                 float2 cell = floor(i.uv * _FoVMaskSize.xy);
-                float2 uv = (2.0 * cell + 0.5) / _MainTex_TexelSize.zw;
+                float2 pixel = min(2.0 * cell + _FoVMaskPhase, _MainTex_TexelSize.zw - 1.0);
+                float2 uv = (pixel + 0.5) / _MainTex_TexelSize.zw;
                 float2 depthUv = CameraDepthUv(uv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
                 float3 world = WorldPosition(depthUv, depth);
@@ -356,18 +363,9 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return float2(Visibility(world, normal), EyeDepth(depth));
             }
 
-            float4 fragResolve(v2f i) : SV_Target
+            float ResolveHalf(float2 uv, float depth, float slope, float3 world, float3 normal)
             {
-                float4 sceneColor = tex2D(_MainTex, i.uv);
-                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-                float3 world = WorldPosition(i.uvDepth, raw);
-                float3 normal = ReceiverNormal(world);
-                float depth = EyeDepth(raw);
-                float slope = abs(ddx(depth)) + abs(ddy(depth));
-                if (IsSky(raw))
-                    return sceneColor;
-
-                float2 pos = (i.uv * _MainTex_TexelSize.zw - 0.5) * 0.5;
+                float2 pos = (uv * _MainTex_TexelSize.zw - 0.5 - _FoVMaskPhase) * 0.5;
                 float2 baseUv = (floor(pos) + 0.5) * _FoVMaskSize.zw;
                 float2 step = _FoVMaskSize.zw;
                 float2 a = tex2Dlod(_FoVMask, float4(baseUv, 0, 0)).rg;
@@ -390,7 +388,79 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 [branch]
                 if (confidence < 1.0)
                     filtered = lerp(Visibility(world, normal), filtered, confidence);
-                return Shade(sceneColor, filtered);
+                return filtered;
+            }
+
+            float4 fragResolve(v2f i) : SV_Target
+            {
+                float4 sceneColor = tex2D(_MainTex, i.uv);
+                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                float3 world = WorldPosition(i.uvDepth, raw);
+                float3 normal = ReceiverNormal(world);
+                float depth = EyeDepth(raw);
+                float slope = abs(ddx(depth)) + abs(ddy(depth));
+                if (IsSky(raw))
+                    return sceneColor;
+                return Shade(sceneColor, ResolveHalf(i.uv, depth, slope, world, normal));
+            }
+
+            float AccumulateHistory(float current, float3 world)
+            {
+                if (_FoVHistoryBlend.x <= 0.0)
+                    return current;
+
+                float4 previousClip = mul(_FoVPrevViewProjection, float4(world, 1.0));
+                float previousDepth = dot(_FoVPrevViewDepth, float4(world, 1.0));
+                if (previousClip.w <= 0.0 || previousDepth <= 0.0)
+                    return current;
+
+                float2 previousUv = CameraDepthUv(previousClip.xy / previousClip.w * 0.5 + 0.5);
+                if (any(previousUv < 0.0) || any(previousUv >= 1.0))
+                    return current;
+
+                // Depth validation is per tap so foreground and background can never
+                // mix merely because their bilinear interpolation matches the depth.
+                float2 pos = previousUv * _MainTex_TexelSize.zw - 0.5;
+                float2 texel = rcp(_MainTex_TexelSize.zw);
+                float2 corner = (floor(pos) + 0.5) * texel;
+                float2 a = tex2Dlod(_FoVHistory, float4(corner, 0, 0)).rg;
+                float2 b = tex2Dlod(_FoVHistory, float4(corner + float2(texel.x, 0), 0, 0)).rg;
+                float2 c = tex2Dlod(_FoVHistory, float4(corner + float2(0, texel.y), 0, 0)).rg;
+                float2 d = tex2Dlod(_FoVHistory, float4(corner + texel, 0, 0)).rg;
+                float2 f = frac(pos);
+                float4 weights = float4(1.0-f.x, f.x, 1.0-f.x, f.x) *
+                                 float4(1.0-f.y, 1.0-f.y, f.y, f.y);
+                float4 depths = float4(a.y, b.y, c.y, d.y);
+                float tolerance = 0.022 + previousDepth * 0.0015;
+                weights *= saturate(1.0 - abs(depths - previousDepth) / tolerance) * float4(depths > 0.0);
+                float total = dot(weights, 1.0);
+                float history = dot(weights, float4(a.x, b.x, c.x, d.x)) / max(total, 1e-5);
+                float correction = clamp(history - current, -_FoVHistoryBlend.y, _FoVHistoryBlend.y);
+                return saturate(current + correction * _FoVHistoryBlend.x * smoothstep(0.1, 0.55, total));
+            }
+
+            float2 fragHistory(v2f i) : SV_Target
+            {
+                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                float3 world = WorldPosition(i.uvDepth, raw);
+                float3 normal = ReceiverNormal(world);
+                float depth = EyeDepth(raw);
+                float slope = abs(ddx(depth)) + abs(ddy(depth));
+                if (IsSky(raw))
+                    return float2(1.0, 0.0);
+
+                float visibility;
+                [branch]
+                if (_FoVMaskSize.x > 0.0)
+                    visibility = ResolveHalf(i.uv, depth, slope, world, normal);
+                else
+                    visibility = Visibility(world, normal);
+                return float2(AccumulateHistory(visibility, world), depth);
+            }
+
+            float4 fragComposite(v2f i) : SV_Target
+            {
+                return Shade(tex2D(_MainTex, i.uv), tex2D(_FoVHistoryOutput, i.uv).r);
             }
         ENDCG
         Pass
@@ -418,6 +488,23 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma fragment fragResolve
             #pragma target 4.5
             #pragma multi_compile_local __ FOV_PCSS
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragHistory
+            #pragma target 4.5
+            #pragma multi_compile_local __ FOV_PCSS
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragComposite
+            #pragma target 4.5
             ENDCG
         }
     }

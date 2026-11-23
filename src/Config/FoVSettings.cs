@@ -78,6 +78,7 @@ namespace TSDynamicFoV.Config
         public ConfigEntry<float> PcfRadius { get; }
         public ConfigEntry<float> PcssSourceRadius { get; }
         public ConfigEntry<PcssRenderResolution> PcssResolution { get; }
+        public ConfigEntry<bool> PcssTemporalFilter { get; }
         public ConfigEntry<float> SelfRevealRadius { get; }
         public ConfigEntry<float> EyeHeightOffset { get; }
 
@@ -206,6 +207,12 @@ namespace TSDynamicFoV.Config
                 "PcssRenderResolution",
                 PcssRenderResolution.Full,
                 "Разрешение экранной маски PCSS. Full — полное, Half — половина ширины и высоты. Размер cubemap задаётся отдельно.");
+
+            PcssTemporalFilter = config.Bind(
+                "Точность и края",
+                "PcssTemporalFilter",
+                true,
+                "Темпоральная стабилизация PCSS. Учитывает тень предыдущих кадров для той же поверхности.");
 
             PcfRadius = config.Bind(
                 "Точность и края",
@@ -337,6 +344,7 @@ namespace TSDynamicFoV.Config
             PcfRadius.Value = 0.02f;
             PcssSourceRadius.Value = 0.10f;
             PcssResolution.Value = PcssRenderResolution.Full;
+            PcssTemporalFilter.Value = true;
             SelfRevealRadius.Value = 0.65f;
             EyeHeightOffset.Value = 0.0f;
             CubemapResolution.Value = CubemapResolutionOption.Res1024;

@@ -16,7 +16,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "0.1.7";
+        public const string PluginVersion = "0.1.8";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -46,7 +46,7 @@ namespace TSDynamicFoV
             _shaderLoader = new FoVShaderLoader();
             _captureService = new CubemapCaptureService();
             _renderer = new ScreenSpaceFoVRenderer();
-            _settingsWindow = new FoVSettingsWindow(_settings, () => _captureService?.MarkAllDirty());
+            _settingsWindow = new FoVSettingsWindow(_settings, InvalidateCapture);
 
             if (_shaderLoader.Load(Logger))
                 _shaderReady = _renderer.Initialize(_shaderLoader.FoVShader);
@@ -128,7 +128,9 @@ namespace TSDynamicFoV
                 _captureService.ValidSourceCount,
                 _captureService.PackedPosRange,
                 _captureService.PackedParams,
-                _settings);
+                _settings,
+                boardSyncCounter,
+                _captureService.PackedSourceIds);
 
             UpdateDiagnostics(true, isGmMode, boardSyncCounter);
         }
@@ -159,18 +161,22 @@ namespace TSDynamicFoV
         {
             TaleSpireVisionBridge.ClearCaches();
             _captureService?.ResetBoardCache();
+            _renderer?.InvalidateHistory();
             RefreshBoardPresentationHook();
         }
 
         private void OnBoardPresentationChanged()
         {
-            _captureService?.MarkAllDirty();
+            InvalidateCapture();
             RefreshBoardPresentationHook();
         }
 
-        private void OnZoneHasPresented(ZonePresentation zone)
+        private void OnZoneHasPresented(ZonePresentation zone) => InvalidateCapture();
+
+        private void InvalidateCapture()
         {
             _captureService?.MarkAllDirty();
+            _renderer?.InvalidateHistory();
         }
 
         private void RefreshBoardPresentationHook()

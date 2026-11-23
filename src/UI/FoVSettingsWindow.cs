@@ -387,6 +387,9 @@ namespace TSDynamicFoV.UI
             if (currentPcf == PcfQuality.Pcss)
             {
                 DrawPcssQuality();
+                if (ScreenSpaceFoVRenderer.SupportsHalfResolution)
+                    _settings.PcssTemporalFilter.Value = GUILayout.Toggle(_settings.PcssTemporalFilter.Value,
+                        " Темпоральная стабилизация PCSS");
                 _settings.PcssSourceRadius.Value = DrawSliderRow(
                     $"Радиус источника PCSS: {_settings.PcssSourceRadius.Value:0.00} тайл.",
                     _settings.PcssSourceRadius.Value,

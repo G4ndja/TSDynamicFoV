@@ -62,6 +62,7 @@ namespace TSDynamicFoV.Rendering
         public RenderTexture CubeArray => _cubeArray;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedParams { get; } = new Vector4[MaxSlots];
+        public string[] PackedSourceIds { get; } = new string[MaxSlots];
         public int ValidSourceCount { get; private set; }
         public int PendingDirtyCount { get; private set; }
         public double LastCaptureMs { get; private set; }
@@ -222,6 +223,7 @@ namespace TSDynamicFoV.Rendering
                     selfRevealRadius,
                     1f);
 
+                PackedSourceIds[packed] = src.Id;
                 packed++;
             }
 

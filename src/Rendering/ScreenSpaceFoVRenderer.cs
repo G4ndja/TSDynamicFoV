@@ -13,6 +13,7 @@ namespace TSDynamicFoV.Rendering
     {
         private static readonly int TempColorId = Shader.PropertyToID("_TSDynamicFoVTempColor");
         private static readonly int MaskId = Shader.PropertyToID("_FoVMask");
+        private static readonly int MaskPhaseId = Shader.PropertyToID("_FoVMaskPhase");
         private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
         private static readonly int CubeArrayId = Shader.PropertyToID("_FoVCubeArray");
         private static readonly int InvProjId = Shader.PropertyToID("_FoVInvProj");
@@ -32,12 +33,13 @@ namespace TSDynamicFoV.Rendering
         private static readonly int PcssRadiusId = Shader.PropertyToID("_FoVPcssSourceRadius");
         private static readonly int QualityId = Shader.PropertyToID("_FoVQuality");
 
+        private readonly FoVShadowHistory _history = new FoVShadowHistory();
         private Material _material;
         private CommandBuffer _cmdBuffer;
         private Camera _attachedCamera;
         private bool _cmdAttached;
         private bool _lastCameraHdr;
-        private bool _subscribedPreRender;
+        private bool _subscribedCameraEvents;
         private bool _pcssEnabled;
         private Vector2Int _maskSize;
 
@@ -64,7 +66,8 @@ namespace TSDynamicFoV.Rendering
             };
 
             Camera.onPreRender += OnCameraPreRender;
-            _subscribedPreRender = true;
+            Camera.onPostRender += OnCameraPostRender;
+            _subscribedCameraEvents = true;
             return true;
         }
 
@@ -76,7 +79,9 @@ namespace TSDynamicFoV.Rendering
             int sourceCount,
             Vector4[] posRange,
             Vector4[] sourceParams,
-            FoVSettings settings)
+            FoVSettings settings,
+            int boardCounter = 0,
+            string[] sourceIds = null)
         {
             if (!shouldRender ||
                 camera == null ||
@@ -88,17 +93,27 @@ namespace TSDynamicFoV.Rendering
                 settings == null)
             {
                 DetachCommandBuffer();
+                _history.Dispose();
                 return;
             }
 
             var quality = settings.PcfQualityMode.Value;
             bool usePcss = quality == PcfQuality.Pcss;
             bool useHalfResolution = usePcss && settings.PcssResolution.Value == PcssRenderResolution.Half && SupportsHalfResolution;
+            bool useTemporal = usePcss && settings.PcssTemporalFilter.Value && SupportsHalfResolution;
+            var frameSize = new Vector2Int(Math.Max(1, camera.scaledPixelWidth), Math.Max(1, camera.scaledPixelHeight));
             var maskSize = useHalfResolution
-                ? new Vector2Int(Math.Max(1, (camera.scaledPixelWidth + 1) / 2), Math.Max(1, (camera.scaledPixelHeight + 1) / 2))
+                ? new Vector2Int((frameSize.x + 1) / 2, (frameSize.y + 1) / 2)
                 : Vector2Int.zero;
-            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached || maskSize != _maskSize)
+            bool historyChanged = _history.Resize(useTemporal ? frameSize : Vector2Int.zero);
+            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached || maskSize != _maskSize || historyChanged)
                 AttachToCamera(camera, maskSize);
+
+            if (_history.Active)
+            {
+                _history.ObserveSources(cubeArray, boardCounter, sourceCount, sourceIds, posRange, sourceParams,
+                    new Vector3(settings.PcssSourceRadius.Value, settings.ClampedDepthBias, settings.ClampedSlopeBias));
+            }
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
@@ -140,18 +155,22 @@ namespace TSDynamicFoV.Rendering
             _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
             _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
             _maskSize = maskSize;
-            if (maskSize.x > 0)
+            bool halfResolution = maskSize.x > 0;
+            _material.SetVector(MaskPhaseId, Vector4.zero);
+            _material.SetVector(MaskSizeId, halfResolution
+                ? new Vector4(maskSize.x, maskSize.y, 1f / maskSize.x, 1f / maskSize.y)
+                : Vector4.zero);
+            if (halfResolution)
             {
-                _material.SetVector(MaskSizeId, new Vector4(maskSize.x, maskSize.y, 1f / maskSize.x, 1f / maskSize.y));
                 _cmdBuffer.GetTemporaryRT(MaskId, maskSize.x, maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
                 _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
-                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, 2);
-                _cmdBuffer.ReleaseTemporaryRT(MaskId);
             }
+            if (_history.Active)
+                _history.Record(_cmdBuffer, TempColorId, _material);
             else
-            {
-                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, 0);
-            }
+                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, halfResolution ? 2 : 0);
+            if (halfResolution)
+                _cmdBuffer.ReleaseTemporaryRT(MaskId);
             _cmdBuffer.ReleaseTemporaryRT(TempColorId);
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
@@ -179,6 +198,7 @@ namespace TSDynamicFoV.Rendering
 
             _attachedCamera = null;
             _cmdAttached = false;
+            _history.Invalidate();
         }
 
         private void OnCameraPreRender(Camera cam)
@@ -187,18 +207,30 @@ namespace TSDynamicFoV.Rendering
             {
                 _material.SetMatrix(InvProjId, cam.projectionMatrix.inverse);
                 _material.SetMatrix(CamToWorldId, cam.cameraToWorldMatrix);
+                if (_history.Active)
+                    _history.BeginFrame(cam, _material, _maskSize.x > 0);
             }
         }
 
+        private void OnCameraPostRender(Camera cam)
+        {
+            if (_cmdAttached && cam == _attachedCamera && _history.Active)
+                _history.EndFrame();
+        }
+
+        public void InvalidateHistory() => _history.Invalidate();
+
         public void Dispose()
         {
-            if (_subscribedPreRender)
+            if (_subscribedCameraEvents)
             {
                 Camera.onPreRender -= OnCameraPreRender;
-                _subscribedPreRender = false;
+                Camera.onPostRender -= OnCameraPostRender;
+                _subscribedCameraEvents = false;
             }
 
             DetachCommandBuffer();
+            _history.Dispose();
 
             if (_cmdBuffer != null)
             {
