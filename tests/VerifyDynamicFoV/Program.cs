@@ -156,8 +156,11 @@ namespace VerifyDynamicFoV
             Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(5f, 5f) - 10f) < 0.001f, "Capture range min clamp is 10");
             Assert(Math.Abs(FoVLogic.ComputeEffectiveCaptureRange(60f, 60f) - 60f) < 0.001f, "Capture range max clamp is 60");
 
-            Assert(FoVLogic.ComputeClearColorChannel(15f) >= 30f, "Clear channel >= 30 for small range");
-            Assert(Math.Abs(FoVLogic.ComputeClearColorChannel(40f) - 60f) < 0.001f, "Clear channel scales 1.5x capture range");
+            foreach (float range in new[] { 10f, 14f, 30f, 60f })
+            {
+                Assert(FoVLogic.ComputeClearColorChannel(range) > 3f * range * range,
+                    "Empty cubemap texels must be beyond the farthest cube corner, in squared distance");
+            }
         }
 
         private static void TestMovementCapture()

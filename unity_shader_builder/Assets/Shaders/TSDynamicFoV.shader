@@ -17,6 +17,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 4.5
+            #pragma multi_compile_local __ FOV_PCSS
             #include "UnityCG.cginc"
 
             #define MAX_FOV_SOURCES 12
@@ -43,6 +44,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float _FoVSlopeBias;
             float _FoVEdgeSoftness;
             float _FoVPcfRadius;
+            float _FoVPcssSourceRadius;
             float _FoVCubeSize;
             int _FoVQuality;
 
@@ -188,6 +190,10 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return saturate(filtered);
             }
 
+            #if defined(FOV_PCSS)
+            #include "FoVPcss.cginc"
+            #endif
+
             fixed4 frag(v2f i) : SV_Target
             {
                 fixed4 sceneColor = tex2D(_MainTex, i.uv);
@@ -228,6 +234,10 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
                 float3 worldPos = mul(_FoVCamToWorld, float4(viewPos, 1.0)).xyz;
 
+                #if defined(FOV_PCSS)
+                float3 surface = cross(ddx(worldPos), ddy(worldPos));
+                float3 receiverNormal = surface * rsqrt(max(dot(surface, surface), 1e-24));
+                #endif
                 float combinedVis = 0.0;
 
                 [loop]
@@ -264,6 +274,9 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         continue;
                     }
 
+                    #if defined(FOV_PCSS)
+                    float losVis = PcssVisibility(delta, dist, slice, receiverNormal);
+                    #else
                     float bias = _FoVDepthBias + dist * _FoVSlopeBias;
                     float farDepth = max(0.0, dist - bias);
                     float nearDepth = max(0.0, farDepth - max(0.01, _FoVEdgeSoftness));
@@ -275,6 +288,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         losVis = SampleVisibility(delta, slice, comparison);
                     else
                         losVis = FilterVisibility(delta, slice, comparison);
+                    #endif
 
                     float vis = losVis * rangeVis * weight;
                     combinedVis = max(combinedVis, vis);

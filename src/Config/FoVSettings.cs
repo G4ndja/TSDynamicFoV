@@ -25,7 +25,8 @@ namespace TSDynamicFoV.Config
     {
         Fast1Tap = 0,
         Balanced5Tap = 1,
-        Smooth9Tap = 2
+        Smooth9Tap = 2,
+        Pcss = 3
     }
 
     public enum FoVPreset
@@ -69,6 +70,7 @@ namespace TSDynamicFoV.Config
         public ConfigEntry<float> EdgeSoftness { get; }
         public ConfigEntry<PcfQuality> PcfQualityMode { get; }
         public ConfigEntry<float> PcfRadius { get; }
+        public ConfigEntry<float> PcssSourceRadius { get; }
         public ConfigEntry<float> SelfRevealRadius { get; }
         public ConfigEntry<float> EyeHeightOffset { get; }
 
@@ -184,7 +186,13 @@ namespace TSDynamicFoV.Config
                 "Точность и края",
                 "PcfQuality",
                 PcfQuality.Smooth9Tap,
-                "Качество сглаживания краёв тени: Fast1Tap (1), Balanced5Tap (4), Smooth9Tap (9).");
+                "Качество сглаживания краёв тени: Fast1Tap (1), Balanced5Tap (4), Smooth9Tap (9), Pcss.");
+
+            PcssSourceRadius = config.Bind(
+                "Точность и края",
+                "PcssSourceRadius",
+                0.10f,
+                new ConfigDescription("Радиус источника для контактной полутени PCSS (тайлы).", new AcceptableValueRange<float>(0.01f, 0.5f)));
 
             PcfRadius = config.Bind(
                 "Точность и края",
@@ -314,6 +322,7 @@ namespace TSDynamicFoV.Config
             SlopeBias.Value = 0.015f;
             PcfQualityMode.Value = PcfQuality.Smooth9Tap;
             PcfRadius.Value = 0.02f;
+            PcssSourceRadius.Value = 0.10f;
             SelfRevealRadius.Value = 0.65f;
             EyeHeightOffset.Value = 0.0f;
             CubemapResolution.Value = CubemapResolutionOption.Res1024;

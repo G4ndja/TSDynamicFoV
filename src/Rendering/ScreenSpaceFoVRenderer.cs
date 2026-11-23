@@ -27,6 +27,7 @@ namespace TSDynamicFoV.Rendering
         private static readonly int EdgeSoftnessId = Shader.PropertyToID("_FoVEdgeSoftness");
         private static readonly int PcfRadiusId = Shader.PropertyToID("_FoVPcfRadius");
         private static readonly int CubeSizeId = Shader.PropertyToID("_FoVCubeSize");
+        private static readonly int PcssRadiusId = Shader.PropertyToID("_FoVPcssSourceRadius");
         private static readonly int QualityId = Shader.PropertyToID("_FoVQuality");
 
         private Material _material;
@@ -35,6 +36,7 @@ namespace TSDynamicFoV.Rendering
         private bool _cmdAttached;
         private bool _lastCameraHdr;
         private bool _subscribedPreRender;
+        private bool _pcssEnabled;
 
         public bool IsAttached => _cmdAttached && _attachedCamera != null;
 
@@ -45,6 +47,7 @@ namespace TSDynamicFoV.Rendering
             if (fovShader == null || !fovShader.isSupported)
                 return false;
 
+            _pcssEnabled = false;
             _material = new Material(fovShader)
             {
                 hideFlags = HideFlags.HideAndDontSave
@@ -102,7 +105,19 @@ namespace TSDynamicFoV.Rendering
             _material.SetFloat(EdgeSoftnessId, settings.ClampedEdgeSoftness);
             _material.SetFloat(PcfRadiusId, settings.ClampedPcfRadius);
             _material.SetFloat(CubeSizeId, cubeArray.width);
-            _material.SetInt(QualityId, (int)settings.PcfQualityMode.Value);
+            var quality = settings.PcfQualityMode.Value;
+            bool usePcss = quality == PcfQuality.Pcss;
+            if (_pcssEnabled != usePcss)
+            {
+                if (usePcss)
+                    _material.EnableKeyword("FOV_PCSS");
+                else
+                    _material.DisableKeyword("FOV_PCSS");
+                _pcssEnabled = usePcss;
+            }
+            if (usePcss)
+                _material.SetFloat(PcssRadiusId, settings.PcssSourceRadius.Value);
+            _material.SetInt(QualityId, (int)quality);
         }
 
         private void AttachToCamera(Camera camera)

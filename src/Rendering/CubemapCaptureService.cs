@@ -392,7 +392,7 @@ namespace TSDynamicFoV.Rendering
                 _captureCamera.renderingPath = RenderingPath.Forward;
                 _captureCamera.depthTextureMode = DepthTextureMode.None;
                 _captureCamera.clearFlags = CameraClearFlags.SolidColor;
-                _captureCamera.backgroundColor = new Color(45f, 0f, 0f, 0f);
+                _captureCamera.backgroundColor = new Color(FoVLogic.ComputeClearColorChannel(_captureCamera.farClipPlane), 0f, 0f, 0f);
                 _captureCamera.allowHDR = true;
                 _captureCamera.cullingMask = 1 << OccluderLayerId;
 

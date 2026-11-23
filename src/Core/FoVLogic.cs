@@ -292,7 +292,9 @@ namespace TSDynamicFoV.Core
 
         public static float ComputeClearColorChannel(float captureRange)
         {
-            return Math.Max(30.0f, captureRange * 1.5f);
+            // The native occluder shader encodes squared radial distance. A cube corner
+            // is sqrt(3) times farther away than the face's far plane.
+            return 3f * captureRange * captureRange + 1f;
         }
     }
 

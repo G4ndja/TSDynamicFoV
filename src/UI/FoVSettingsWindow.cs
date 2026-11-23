@@ -365,12 +365,13 @@ namespace TSDynamicFoV.UI
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.Label("Края, геометрия и производительность", _sectionStyle);
 
-            GUILayout.Label("Сглаживание краёв (PCF):", _mutedStyle);
+            GUILayout.Label("Фильтр теней", _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
             GUILayout.BeginHorizontal();
             DrawPcfButton("Быстро (1)", PcfQuality.Fast1Tap, currentPcf);
             DrawPcfButton("Баланс (4)", PcfQuality.Balanced5Tap, currentPcf);
             DrawPcfButton("Плавно (9)", PcfQuality.Smooth9Tap, currentPcf);
+            DrawPcfButton("PCSS", PcfQuality.Pcss, currentPcf);
             GUILayout.EndHorizontal();
 
             if (currentPcf == PcfQuality.Smooth9Tap)
@@ -383,12 +384,24 @@ namespace TSDynamicFoV.UI
                     0.0005f);
             }
 
-            _settings.EdgeSoftness.Value = DrawSliderRow(
-                $"Мягкость полутени: {_settings.EdgeSoftness.Value:0.00} тайл.",
-                _settings.EdgeSoftness.Value,
-                0.02f,
-                1.5f,
-                0.01f);
+            if (currentPcf == PcfQuality.Pcss)
+            {
+                _settings.PcssSourceRadius.Value = DrawSliderRow(
+                    $"Радиус источника PCSS: {_settings.PcssSourceRadius.Value:0.00} тайл.",
+                    _settings.PcssSourceRadius.Value,
+                    0.01f,
+                    0.5f,
+                    0.01f);
+            }
+            else
+            {
+                _settings.EdgeSoftness.Value = DrawSliderRow(
+                    $"Мягкость полутени: {_settings.EdgeSoftness.Value:0.00} тайл.",
+                    _settings.EdgeSoftness.Value,
+                    0.02f,
+                    1.5f,
+                    0.01f);
+            }
 
             _settings.DepthBias.Value = DrawSliderRow(
                 $"Толщина стен (Depth Bias): {_settings.DepthBias.Value:0.00}",
