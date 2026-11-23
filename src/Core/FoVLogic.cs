@@ -267,7 +267,8 @@ namespace TSDynamicFoV.Core
             if (secondsSinceMotion >= 0.08)
                 return distanceSq > 0.0001f;
 
-            if (secondsUntilCapture > CaptureTimeTolerance)
+            double tolerance = mode == DragUpdateMode.Smooth60Hz ? CaptureTimeTolerance : 0.0;
+            if (secondsUntilCapture > tolerance)
                 return false;
 
             return mode switch

@@ -369,16 +369,19 @@ namespace TSDynamicFoV.UI
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
             GUILayout.BeginHorizontal();
             DrawPcfButton("Быстро (1)", PcfQuality.Fast1Tap, currentPcf);
-            DrawPcfButton("Баланс (5)", PcfQuality.Balanced5Tap, currentPcf);
+            DrawPcfButton("Баланс (4)", PcfQuality.Balanced5Tap, currentPcf);
             DrawPcfButton("Плавно (9)", PcfQuality.Smooth9Tap, currentPcf);
             GUILayout.EndHorizontal();
 
-            _settings.PcfRadius.Value = DrawSliderRow(
-                $"Радиус PCF: {_settings.PcfRadius.Value:0.0000}",
-                _settings.PcfRadius.Value,
-                0.0005f,
-                0.02f,
-                0.0005f);
+            if (currentPcf == PcfQuality.Smooth9Tap)
+            {
+                _settings.PcfRadius.Value = DrawSliderRow(
+                    $"Ширина фильтра PCF: {_settings.PcfRadius.Value / 0.02f:P0}",
+                    _settings.PcfRadius.Value,
+                    0.0005f,
+                    0.02f,
+                    0.0005f);
+            }
 
             _settings.EdgeSoftness.Value = DrawSliderRow(
                 $"Мягкость полутени: {_settings.EdgeSoftness.Value:0.00} тайл.",

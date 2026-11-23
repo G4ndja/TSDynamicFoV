@@ -184,13 +184,13 @@ namespace TSDynamicFoV.Config
                 "Точность и края",
                 "PcfQuality",
                 PcfQuality.Smooth9Tap,
-                "Качество сглаживания краёв тени: Fast1Tap, Balanced5Tap, Smooth9Tap.");
+                "Качество сглаживания краёв тени: Fast1Tap (1), Balanced5Tap (4), Smooth9Tap (9).");
 
             PcfRadius = config.Bind(
                 "Точность и края",
                 "PcfRadius",
                 0.02f,
-                new ConfigDescription("Угловой радиус выборки PCF для размытия краёв тени (в радианах).", new AcceptableValueRange<float>(0.0005f, 0.02f)));
+                new ConfigDescription("Ширина компактного фильтра PCF в режиме «Плавно».", new AcceptableValueRange<float>(0.0005f, 0.02f)));
 
             SelfRevealRadius = config.Bind(
                 "Точность и края",

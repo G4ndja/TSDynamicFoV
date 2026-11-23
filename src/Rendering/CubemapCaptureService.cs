@@ -122,6 +122,7 @@ namespace TSDynamicFoV.Rendering
 
             double now = Time.unscaledTimeAsDouble;
             double movementInterval = FoVLogic.GetMovementCaptureInterval(dragMode);
+            bool useFixedCadence = dragMode == DragUpdateMode.Smooth60Hz;
             if (_lastDragMode != dragMode)
             {
                 foreach (SlotState slot in _slots)
@@ -150,11 +151,17 @@ namespace TSDynamicFoV.Rendering
                 {
                     _dirtyCaptureOrder.Add(i);
                 }
-                else if (FoVLogic.ShouldCaptureMovement(
-                    dragMode, (slot.CapturedEyePos - liveEyePos).sqrMagnitude,
-                    now - slot.LastMotionTime, slot.NextMovementCaptureTime - now))
+                else
                 {
-                    _movingCaptureOrder.Add(i);
+                    double deadline = useFixedCadence
+                        ? slot.NextMovementCaptureTime
+                        : slot.LastAttemptTime + movementInterval;
+                    if (FoVLogic.ShouldCaptureMovement(
+                        dragMode, (slot.CapturedEyePos - liveEyePos).sqrMagnitude,
+                        now - slot.LastMotionTime, deadline - now))
+                    {
+                        _movingCaptureOrder.Add(i);
+                    }
                 }
             }
 
@@ -179,8 +186,11 @@ namespace TSDynamicFoV.Rendering
                     ResolvedVisionSource src = activeSources[srcIdx];
                     SlotState slot = _slots[slotIdx];
                     slot.LastAttemptTime = now;
-                    slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
-                        slot.NextMovementCaptureTime, now, movementInterval);
+                    if (useFixedCadence)
+                    {
+                        slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
+                            slot.NextMovementCaptureTime, now, movementInterval);
+                    }
                     if (CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger))
                     {
                         TotalCaptures++;

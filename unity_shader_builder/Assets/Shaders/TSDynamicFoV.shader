@@ -66,13 +66,18 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return o;
             }
 
-
-            float SampleTapVisibility(float3 sampleDir, float slice, float dist, float bias, float soft)
+            // Work in squared distance, matching the cubemap encoding. The near and far
+            // endpoints of the depth transition stay at the configured world distances.
+            float4 EvaluateVisibility(float4 depthSq, float2 comparison)
             {
-                float rawSq = UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(sampleDir, slice), 0).r;
-                float occDist = sqrt(max(0.0, rawSq));
-                float diff = dist - (occDist + bias);
-                return 1.0 - smoothstep(0.0, soft, diff);
+                float4 t = saturate(1.0 + (depthSq - comparison.x) * comparison.y);
+                return t * t * (3.0 - 2.0 * t);
+            }
+
+            float SampleVisibility(float3 dir, float slice, float2 comparison)
+            {
+                float depthSq = UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(dir, slice), 0).r;
+                return EvaluateVisibility(depthSq.xxxx, comparison).x;
             }
 
             // Match the cubemap sampler's face axes and top-left UV origin.
@@ -105,33 +110,82 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 }
             }
 
-            float SampleFilteredTap(float3 dir, float slice, float dist, float bias, float soft)
+            #if defined(SHADER_API_D3D11)
+            float4 GatherVisibility(float3 dir, float slice, float2 comparison)
+            {
+                return EvaluateVisibility(_FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice)), comparison);
+            }
+            #endif
+
+            float FilterVisibility(float3 dir, float slice, float2 comparison)
             {
                 float2 facePos;
                 float3 normal, u, v;
                 GetCubeFaceFrame(dir, facePos, normal, u, v);
                 float2 texel = (facePos * 0.5 + 0.5) * _FoVCubeSize - 0.5;
-                float2 blend = frac(texel);
+                float stepSize = 2.0 / _FoVCubeSize;
+                float3 right = u * stepSize;
+                float3 down = v * stepSize;
 
-                // Compare each depth first. Interpolating raw depths across a wall edge leaks light.
-                #if defined(SHADER_API_D3D11)
-                    float4 depthsSq = _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice));
-                    // Gather order is lower left, lower right, upper right, upper left.
-                    float4 visibility = 1.0 - smoothstep(0.0, soft, (dist - bias) - sqrt(max(0.0, depthsSq)));
-                    float top = lerp(visibility.w, visibility.z, blend.x);
-                    float bottom = lerp(visibility.x, visibility.y, blend.x);
-                #else
-                    float stepSize = 2.0 / _FoVCubeSize;
-                    float2 corner = (floor(texel) + 0.5) * stepSize - 1.0;
-                    float3 topLeft = normal + corner.x * u + corner.y * v;
-                    float3 right = stepSize * u;
-                    float3 down = stepSize * v;
-                    float top = lerp(SampleTapVisibility(topLeft, slice, dist, bias, soft),
-                                     SampleTapVisibility(topLeft + right, slice, dist, bias, soft), blend.x);
-                    float bottom = lerp(SampleTapVisibility(topLeft + down, slice, dist, bias, soft),
-                                        SampleTapVisibility(topLeft + right + down, slice, dist, bias, soft), blend.x);
-                #endif
-                return lerp(top, bottom, blend.y);
+                // The wider footprint uses consecutive texels from a single face.
+                // Near an edge it narrows continuously to the seamless bilinear footprint.
+                float2 edge = min(texel, _FoVCubeSize - 1.0 - texel);
+                float spread = saturate(_FoVPcfRadius / 0.02) * saturate(min(edge.x, edge.y) - 1.0);
+                float filtered;
+                [branch]
+                if (_FoVQuality < 2 || spread <= 0.0)
+                {
+                    float2 blend = frac(texel);
+                    #if defined(SHADER_API_D3D11)
+                        float4 values = GatherVisibility(dir, slice, comparison);
+                        float top = lerp(values.w, values.z, blend.x);
+                        float bottom = lerp(values.x, values.y, blend.x);
+                    #else
+                        float2 corner = (floor(texel) + 0.5) * stepSize - 1.0;
+                        float3 topLeft = normal + corner.x * u + corner.y * v;
+                        float top = lerp(SampleVisibility(topLeft, slice, comparison),
+                                         SampleVisibility(topLeft + right, slice, comparison), blend.x);
+                        float bottom = lerp(SampleVisibility(topLeft + down, slice, comparison),
+                                            SampleVisibility(topLeft + right + down, slice, comparison), blend.x);
+                    #endif
+                    filtered = lerp(top, bottom, blend.y);
+                }
+                else
+                {
+                    float2 centerTexel = floor(texel + 0.5);
+                    float2 centerPos = (centerTexel + 0.5) * stepSize - 1.0;
+                    float3 center = normal + centerPos.x * u + centerPos.y * v;
+                    float2 offset = texel - centerTexel;
+                    const float3 neighbor = float3(-1.0, 0.0, 1.0);
+                    float radius = 1.0 + 0.5 * spread;
+                    float3 wx = max(0.0, radius - abs(neighbor - offset.x));
+                    float3 wy = max(0.0, radius - abs(neighbor - offset.y));
+
+                    // The support reaches zero as the nearest texel changes, so the
+                    // filtered visibility remains continuous even at sub-texel offsets.
+                    #if defined(SHADER_API_D3D11)
+                        float3 diagonal = 0.5 * (right + down);
+                        float4 upper = GatherVisibility(center - diagonal, slice, comparison);
+                        float4 lower = GatherVisibility(center + diagonal, slice, comparison);
+                        float3 topRow = float3(upper.w, upper.z, SampleVisibility(center + right - down, slice, comparison));
+                        float3 midRow = float3(upper.x, upper.y, lower.z);
+                        float3 bottomRow = float3(SampleVisibility(center - right + down, slice, comparison), lower.x, lower.y);
+                    #else
+                        float3 topRow = float3(SampleVisibility(center - right - down, slice, comparison),
+                                               SampleVisibility(center - down, slice, comparison),
+                                               SampleVisibility(center + right - down, slice, comparison));
+                        float3 midRow = float3(SampleVisibility(center - right, slice, comparison),
+                                               SampleVisibility(center, slice, comparison),
+                                               SampleVisibility(center + right, slice, comparison));
+                        float3 bottomRow = float3(SampleVisibility(center - right + down, slice, comparison),
+                                                  SampleVisibility(center + down, slice, comparison),
+                                                  SampleVisibility(center + right + down, slice, comparison));
+                    #endif
+                    float3 rows = float3(dot(topRow, wx), dot(midRow, wx), dot(bottomRow, wx));
+                    float normalization = (wx.x + wx.y + wx.z) * (wy.x + wy.y + wy.z);
+                    filtered = dot(rows, wy) / normalization;
+                }
+                return saturate(filtered);
             }
 
             fixed4 frag(v2f i) : SV_Target
@@ -210,48 +264,17 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         continue;
                     }
 
-                    float3 dir = delta / max(dist, 1e-5);
                     float bias = _FoVDepthBias + dist * _FoVSlopeBias;
-                    float soft = max(0.01, _FoVEdgeSoftness);
-
-                    float losVis = 0.0;
+                    float farDepth = max(0.0, dist - bias);
+                    float nearDepth = max(0.0, farDepth - max(0.01, _FoVEdgeSoftness));
+                    float farSq = farDepth * farDepth;
+                    float2 comparison = float2(farSq, rcp(max(1e-6, farSq - nearDepth * nearDepth)));
+                    float losVis;
+                    [branch]
                     if (_FoVQuality <= 0)
-                    {
-                        losVis = SampleTapVisibility(dir, slice, dist, bias, soft);
-                    }
+                        losVis = SampleVisibility(delta, slice, comparison);
                     else
-                    {
-                        float3 upRef = abs(dir.y) < 0.9999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-                        float3 tangent = normalize(cross(upRef, dir)) * _FoVPcfRadius;
-                        float3 bitangent = cross(dir, tangent);
-
-                        if (_FoVQuality == 1)
-                        {
-                            losVis = SampleTapVisibility(dir, slice, dist, bias, soft)
-                                   + SampleTapVisibility(dir + tangent, slice, dist, bias, soft)
-                                   + SampleTapVisibility(dir - tangent, slice, dist, bias, soft)
-                                   + SampleTapVisibility(dir + bitangent, slice, dist, bias, soft)
-                                   + SampleTapVisibility(dir - bitangent, slice, dist, bias, soft);
-                            losVis *= 0.2;
-                        }
-                        else
-                        {
-                            tangent *= 0.70710678;
-                            bitangent *= 0.70710678;
-
-                            // Separable [1 2 1] tent. Directions depend only on the viewing ray.
-                            float center = SampleFilteredTap(dir, slice, dist, bias, soft);
-                            float crossVis = SampleFilteredTap(dir + tangent, slice, dist, bias, soft)
-                                           + SampleFilteredTap(dir - tangent, slice, dist, bias, soft)
-                                           + SampleFilteredTap(dir + bitangent, slice, dist, bias, soft)
-                                           + SampleFilteredTap(dir - bitangent, slice, dist, bias, soft);
-                            float corners = SampleFilteredTap(dir + tangent + bitangent, slice, dist, bias, soft)
-                                          + SampleFilteredTap(dir + tangent - bitangent, slice, dist, bias, soft)
-                                          + SampleFilteredTap(dir - tangent + bitangent, slice, dist, bias, soft)
-                                          + SampleFilteredTap(dir - tangent - bitangent, slice, dist, bias, soft);
-                            losVis = (4.0 * center + 2.0 * crossVis + corners) * (1.0 / 16.0);
-                        }
-                    }
+                        losVis = FilterVisibility(delta, slice, comparison);
 
                     float vis = losVis * rangeVis * weight;
                     combinedVis = max(combinedVis, vis);

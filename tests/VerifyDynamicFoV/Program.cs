@@ -164,6 +164,7 @@ namespace VerifyDynamicFoV
         {
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.02), "Smooth mode waits for its interval");
             Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, -0.007), "Smooth mode updates during movement");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.0002), "30 Hz mode keeps the original interval from the last capture");
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, 0.04), "Reduced mode uses a longer interval");
             Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, -0.003), "Reduced mode eventually updates");
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 1f, 0.04, 1), "OnStop skips active movement");
