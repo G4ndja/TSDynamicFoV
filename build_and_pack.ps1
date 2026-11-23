@@ -1,0 +1,178 @@
+param(
+    [string]$Configuration = "Release",
+    [string]$GameSlug = "talespire",
+    [string]$ProfileName = "ModDevMain",
+    [string]$GaleProfileDir = "C:\Users\AKMEN\AppData\Roaming\com.kesomannen.gale\talespire\profiles\ModDevMain",
+    [string]$GaleExe = "C:\Program Files\Gale\gale.exe",
+    [switch]$RebuildShader,
+    [switch]$Launch
+)
+
+$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Csproj = Join-Path $ProjectRoot "TSDynamicFoV.csproj"
+$ShaderBundlePath = Join-Path $ProjectRoot "assets\bundles\tsdynamicfov_shaders.bundle"
+$BuildShaderScript = Join-Path $ProjectRoot "build_shader.ps1"
+$ManifestPath = Join-Path $ProjectRoot "thunderstore\manifest.json"
+$ReadmePath = Join-Path $ProjectRoot "thunderstore\README.md"
+$IconPath = Join-Path $ProjectRoot "thunderstore\icon.png"
+
+if ($RebuildShader -or !(Test-Path $ShaderBundlePath)) {
+    Write-Host "=== Building Shader AssetBundle ===" -ForegroundColor Cyan
+    & $BuildShaderScript
+    if ($LASTEXITCODE -ne 0) {
+        throw "Shader AssetBundle build failed."
+    }
+}
+
+$Manifest = Get-Content $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$Version = $Manifest.version_number
+$ModName = $Manifest.name
+$DllFileName = "$ModName.dll"
+$PackageFolderName = "LocalDev-$ModName"
+
+Write-Host "=== Building $ModName ($Configuration) ===" -ForegroundColor Cyan
+dotnet build $Csproj -c $Configuration --nologo
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet build failed with exit code $LASTEXITCODE"
+}
+
+$DllPath = Join-Path $ProjectRoot "bin\$Configuration\netstandard2.1\$DllFileName"
+if (!(Test-Path $DllPath)) {
+    throw "Built DLL not found at $DllPath"
+}
+$BuiltDllLength = (Get-Item $DllPath).Length
+
+$GalePluginsDir = Join-Path $GaleProfileDir "BepInEx\plugins"
+$LegacyPluginDir = Join-Path $GalePluginsDir $PackageFolderName
+if (Test-Path $LegacyPluginDir) {
+    Remove-Item $LegacyPluginDir -Recurse -Force
+    Write-Host "Removed legacy duplicate folder: $LegacyPluginDir" -ForegroundColor Yellow
+}
+
+$DistDir = Join-Path $ProjectRoot "dist"
+if (!(Test-Path $DistDir)) {
+    New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+}
+$ZipPath = Join-Path $DistDir "$PackageFolderName-$Version.zip"
+
+if (Test-Path $ZipPath) {
+    Remove-Item $ZipPath -Force
+}
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ManifestPath, "manifest.json") | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ReadmePath, "README.md") | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $IconPath, "icon.png") | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $DllPath, "plugins/$DllFileName") | Out-Null
+}
+finally {
+    $archive.Dispose()
+}
+
+Write-Host "Created Gale package zip: $ZipPath" -ForegroundColor Green
+
+if (!(Test-Path $GaleExe)) {
+    throw "Gale executable not found at $GaleExe"
+}
+
+$InstalledModDir = Join-Path $GalePluginsDir $ModName
+$InstalledManifest = Join-Path $InstalledModDir "manifest.json"
+$InstalledDll = Join-Path $InstalledModDir $DllFileName
+
+function Test-GaleInstalledMod {
+    param(
+        [string]$ManifestFile,
+        [string]$DllFile,
+        [string]$ModDir,
+        [string]$ExpectedVersion,
+        [long]$ExpectedDllLength,
+        [switch]$RequireFreshOrExited,
+        [datetime]$SinceUtc,
+        [System.Diagnostics.Process]$Process
+    )
+
+    if (-not ((Test-Path $ManifestFile) -and (Test-Path $DllFile))) {
+        return $false
+    }
+
+    try {
+        $m = Get-Content $ManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $dllItem = Get-Item $DllFile
+        if ($m.version_number -ne $ExpectedVersion -or $dllItem.Length -ne $ExpectedDllLength) {
+            return $false
+        }
+
+        if ($RequireFreshOrExited) {
+            $dirItem = Get-Item $ModDir
+            $cutoff = $SinceUtc.AddSeconds(-2)
+            $isFresh = ($dllItem.LastWriteTimeUtc -ge $cutoff) -or ($dirItem.LastWriteTimeUtc -ge $cutoff)
+            if (-not ($isFresh -or $Process.HasExited)) {
+                return $false
+            }
+        }
+
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
+$galeAlreadyRunning = $null -ne (Get-Process -Name "gale" -ErrorAction SilentlyContinue)
+$argList = @("--game", $GameSlug, "--profile", $ProfileName, "--install", "`"$ZipPath`"")
+if (-not $galeAlreadyRunning) {
+    $argList += "--no-gui"
+}
+if ($Launch) {
+    $argList += "--launch"
+}
+
+Write-Host "=== Importing into Gale ($GameSlug / $ProfileName) ===" -ForegroundColor Cyan
+$importStartUtc = (Get-Date).ToUniversalTime()
+$proc = Start-Process -FilePath $GaleExe -ArgumentList ($argList -join " ") -PassThru -NoNewWindow
+$null = $proc.Handle
+
+$verified = $false
+if (-not $galeAlreadyRunning) {
+    if (-not $proc.WaitForExit(20000)) {
+        throw "Gale CLI timed out after 20 seconds."
+    }
+    if ($proc.ExitCode -ne 0) {
+        throw "Gale CLI exited with code $($proc.ExitCode)"
+    }
+
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllLength $BuiltDllLength) {
+            $verified = $true
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+else {
+    try {
+        for ($attempt = 0; $attempt -lt 60; $attempt++) {
+            if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllLength $BuiltDllLength -RequireFreshOrExited -SinceUtc $importStartUtc -Process $proc) {
+                $verified = $true
+                Start-Sleep -Milliseconds 500
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    finally {
+        if (-not $proc.HasExited) {
+            try { $proc.Kill() } catch { }
+        }
+    }
+}
+
+if (-not $verified) {
+    throw "Gale import completed but '$InstalledModDir' did not update to v$Version ($BuiltDllLength bytes)."
+}
+
+Write-Host "Verified Gale profile '$ProfileName' updated to $ModName v$Version ($BuiltDllLength bytes)." -ForegroundColor Green

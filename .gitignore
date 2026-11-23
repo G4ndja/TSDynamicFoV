@@ -1,0 +1,16 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+*.cache
+unity_shader_builder/Library/
+unity_shader_builder/Temp/
+unity_shader_builder/Logs/
+unity_shader_builder/Obj/
+unity_shader_builder/UserSettings/
+unity_shader_builder/MemoryCaptures/
+unity_shader_builder/BuildOutput/
+tests/VerifyDynamicFoV/bin/
+tests/VerifyDynamicFoV/obj/
