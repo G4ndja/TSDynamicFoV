@@ -386,6 +386,7 @@ namespace TSDynamicFoV.UI
 
             if (currentPcf == PcfQuality.Pcss)
             {
+                DrawPcssQuality();
                 _settings.PcssSourceRadius.Value = DrawSliderRow(
                     $"Радиус источника PCSS: {_settings.PcssSourceRadius.Value:0.00} тайл.",
                     _settings.PcssSourceRadius.Value,
@@ -472,6 +473,22 @@ namespace TSDynamicFoV.UI
         {
             if (GUILayout.Button(label, quality == current ? _activeButtonStyle : _buttonStyle))
                 _settings.PcfQualityMode.Value = quality;
+        }
+
+        private void DrawPcssQuality()
+        {
+            GUILayout.Label("Качество рендера PCSS", _mutedStyle);
+            var current = _settings.PcssResolution.Value;
+            bool supportsHalf = ScreenSpaceFoVRenderer.SupportsHalfResolution;
+            GUILayout.BeginHorizontal();
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = wasEnabled && supportsHalf;
+            if (GUILayout.Button("Низкое · 50%", supportsHalf && current == PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle))
+                _settings.PcssResolution.Value = PcssRenderResolution.Half;
+            GUI.enabled = wasEnabled;
+            if (GUILayout.Button("Высокое · 100%", !supportsHalf || current != PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle))
+                _settings.PcssResolution.Value = PcssRenderResolution.Full;
+            GUILayout.EndHorizontal();
         }
 
         private void DrawDragModeButton(string label, DragUpdateMode mode, DragUpdateMode current)

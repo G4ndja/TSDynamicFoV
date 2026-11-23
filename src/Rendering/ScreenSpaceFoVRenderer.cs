@@ -39,8 +39,9 @@ namespace TSDynamicFoV.Rendering
         private bool _lastCameraHdr;
         private bool _subscribedPreRender;
         private bool _pcssEnabled;
-        private bool _supportsMask;
         private Vector2Int _maskSize;
+
+        internal static bool SupportsHalfResolution { get; } = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
 
         public bool IsAttached => _cmdAttached && _attachedCamera != null;
 
@@ -52,7 +53,6 @@ namespace TSDynamicFoV.Rendering
                 return false;
 
             _pcssEnabled = false;
-            _supportsMask = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
             _material = new Material(fovShader)
             {
                 hideFlags = HideFlags.HideAndDontSave
@@ -93,8 +93,8 @@ namespace TSDynamicFoV.Rendering
 
             var quality = settings.PcfQualityMode.Value;
             bool usePcss = quality == PcfQuality.Pcss;
-            bool wide = usePcss && settings.PcssSourceRadius.Value > 0.10f && _supportsMask;
-            var maskSize = wide
+            bool useHalfResolution = usePcss && settings.PcssResolution.Value == PcssRenderResolution.Half && SupportsHalfResolution;
+            var maskSize = useHalfResolution
                 ? new Vector2Int(Math.Max(1, (camera.scaledPixelWidth + 1) / 2), Math.Max(1, (camera.scaledPixelHeight + 1) / 2))
                 : Vector2Int.zero;
             if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached || maskSize != _maskSize)

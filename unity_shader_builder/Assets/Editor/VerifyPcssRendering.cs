@@ -43,62 +43,63 @@ public static class VerifyPcssRendering
             effect.SetFloat("_FoVEnabledWeight", 1);
             effect.SetVectorArray("_FoVSourceParams", new[] { new Vector4(0, 1, 0, 1) });
 
-            int w = (Width + 1) / 2, h = (Height + 1) / 2;
-            int mask = Shader.PropertyToID("_FoVMask");
-            effect.SetVector("_FoVMaskSize", new Vector4(w, h, 1f / w, 1f / h));
-            command.GetTemporaryRT(mask, w, h, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
-            command.Blit(Texture2D.whiteTexture, mask, effect, 1);
-            command.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, effect, 2);
-            command.ReleaseTemporaryRT(mask);
             camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, command);
-
-            // A blocker at five tiles hides the entire receiver. Even a receiver plane
-            // almost passing through the moving eye must never open a hole in it.
-            var depths = new Color[Size * Size];
-            for (int i = 0; i < depths.Length; ++i) depths[i].r = 25f;
-            for (int face = 0; face < 6; ++face) cube.SetPixels(depths, (CubemapFace)face, 0);
-            cube.Apply(false);
-            receiver.transform.position = new Vector3(0, 0, 26);
-            receiver.transform.localScale = new Vector3(0.01f, 4, 16);
-            camera.transform.SetPositionAndRotation(new Vector3(-5, 0, 26), Quaternion.LookRotation(Vector3.right));
-            camera.orthographicSize = 1;
-            for (int frame = 0; frame < 18; ++frame)
+            foreach (var halfResolution in new[] { false, true })
             {
-                effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4((frame - 8.5f) * 0.003f, 0, 0, 60) });
-                foreach (var value in Render(camera, effect, pixels))
-                    if (value.r > 2) throw new InvalidOperationException("Light leak behind a solid blocker in frame " + frame);
+                ConfigureCommand(command, effect, halfResolution);
+                CheckMotionAndPenumbra(halfResolution);
             }
 
-            // At the same angular scale a single blocker edge must broaden with separation.
-            for (int y = 0; y < Size; ++y)
-                for (int x = Size / 2; x < Size; ++x)
-                    depths[y * Size + x].r = 10801f;
-            cube.SetPixels(depths, CubemapFace.PositiveZ, 0);
-            cube.Apply(false);
-            effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(0, 0, 0, 60) });
-            receiver.transform.localScale = new Vector3(25, 10, 0.01f);
-            int contact = EdgeWidth(5.42f);
-            int distant = EdgeWidth(30f);
-            if (contact < 1 || distant <= 1.5f * contact)
-                throw new InvalidOperationException($"Unexpected contact/distant widths {contact}/{distant}");
-            Debug.Log($"PCSS GPU checks passed, 18 closed frames, edge widths {contact}/{distant} px.");
-
-            int EdgeWidth(float z)
+            void CheckMotionAndPenumbra(bool halfResolution)
             {
-                receiver.transform.position = new Vector3(0, 0, z);
-                camera.transform.SetPositionAndRotation(new Vector3(0, 0, z - 2), Quaternion.identity);
-                camera.orthographicSize = 0.03f * z;
-                var row = Render(camera, effect, pixels);
-                int start = Height / 2 * Width, soft = 0;
-                if (row[start].r > 2 || row[start + Width - 1].r < 253)
-                    throw new InvalidOperationException("Missing shadow or lit plateau");
-                for (int x = 1; x < Width; ++x)
+                // A blocker at five tiles hides the entire receiver. Even a receiver plane
+                // almost passing through the moving eye must never open a hole in it.
+                var depths = new Color[Size * Size];
+                for (int i = 0; i < depths.Length; ++i) depths[i].r = 25f;
+                for (int face = 0; face < 6; ++face) cube.SetPixels(depths, (CubemapFace)face, 0);
+                cube.Apply(false);
+                receiver.transform.position = new Vector3(0, 0, 26);
+                receiver.transform.localScale = new Vector3(0.01f, 4, 16);
+                camera.transform.SetPositionAndRotation(new Vector3(-5, 0, 26), Quaternion.LookRotation(Vector3.right));
+                camera.orthographicSize = 1;
+                for (int frame = 0; frame < 18; ++frame)
                 {
-                    int current = row[start + x].r;
-                    if (current + 2 < row[start + x - 1].r) throw new InvalidOperationException("Split shadow edge");
-                    if (current > 13 && current < 242) ++soft;
+                    effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4((frame - 8.5f) * 0.003f, 0, 0, 60) });
+                    foreach (var value in Render(camera, effect, pixels))
+                        if (value.r > 2) throw new InvalidOperationException("Light leak behind a solid blocker in frame " + frame);
                 }
-                return soft;
+
+                // At the same angular scale a single blocker edge must broaden with separation.
+                for (int y = 0; y < Size; ++y)
+                    for (int x = Size / 2; x < Size; ++x)
+                        depths[y * Size + x].r = 10801f;
+                cube.SetPixels(depths, CubemapFace.PositiveZ, 0);
+                cube.Apply(false);
+                effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(0, 0, 0, 60) });
+                receiver.transform.localScale = new Vector3(25, 10, 0.01f);
+                int contact = EdgeWidth(5.42f);
+                int distant = EdgeWidth(30f);
+                if (contact < 1 || distant <= 1.5f * contact)
+                    throw new InvalidOperationException($"Unexpected contact/distant widths {contact}/{distant}");
+                Debug.Log($"PCSS GPU checks passed at {(halfResolution ? "half" : "full")} resolution, 18 closed frames, edge widths {contact}/{distant} px.");
+
+                int EdgeWidth(float z)
+                {
+                    receiver.transform.position = new Vector3(0, 0, z);
+                    camera.transform.SetPositionAndRotation(new Vector3(0, 0, z - 2), Quaternion.identity);
+                    camera.orthographicSize = 0.03f * z;
+                    var row = Render(camera, effect, pixels);
+                    int start = Height / 2 * Width, soft = 0;
+                    if (row[start].r > 2 || row[start + Width - 1].r < 253)
+                        throw new InvalidOperationException("Missing shadow or lit plateau");
+                    for (int x = 1; x < Width; ++x)
+                    {
+                        int current = row[start + x].r;
+                        if (current + 2 < row[start + x - 1].r) throw new InvalidOperationException("Split shadow edge");
+                        if (current > 13 && current < 242) ++soft;
+                    }
+                    return soft;
+                }
             }
         }
         finally
@@ -113,6 +114,30 @@ public static class VerifyPcssRendering
             Object.DestroyImmediate(target);
             bundle.Unload(true);
         }
+    }
+
+    private static void ConfigureCommand(CommandBuffer command, Material effect, bool halfResolution)
+    {
+        int color = Shader.PropertyToID("_FoVTestColor");
+        command.Clear();
+        command.GetTemporaryRT(color, Width, Height, 0, FilterMode.Point, RenderTextureFormat.ARGB32);
+        command.Blit(Texture2D.whiteTexture, color);
+        if (halfResolution)
+        {
+            int width = (Width + 1) / 2;
+            int height = (Height + 1) / 2;
+            int mask = Shader.PropertyToID("_FoVMask");
+            effect.SetVector("_FoVMaskSize", new Vector4(width, height, 1f / width, 1f / height));
+            command.GetTemporaryRT(mask, width, height, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+            command.Blit(color, mask, effect, 1);
+            command.Blit(color, BuiltinRenderTextureType.CameraTarget, effect, 2);
+            command.ReleaseTemporaryRT(mask);
+        }
+        else
+        {
+            command.Blit(color, BuiltinRenderTextureType.CameraTarget, effect, 0);
+        }
+        command.ReleaseTemporaryRT(color);
     }
 
     private static Color32[] Render(Camera camera, Material effect, Texture2D pixels)

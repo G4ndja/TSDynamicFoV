@@ -49,16 +49,21 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float2 uvDepth : TEXCOORD1;
             };
 
+            float2 CameraDepthUv(float2 uv)
+            {
+                #if UNITY_UV_STARTS_AT_TOP
+                if (_MainTex_TexelSize.y < 0.0)
+                    uv.y = 1.0 - uv.y;
+                #endif
+                return uv;
+            }
+
             v2f vert(appdata_img v)
             {
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = v.texcoord.xy;
-                o.uvDepth = v.texcoord.xy;
-                #if UNITY_UV_STARTS_AT_TOP
-                if (_MainTex_TexelSize.y < 0.0)
-                    o.uvDepth.y = 1.0 - o.uvDepth.y;
-                #endif
+                o.uvDepth = CameraDepthUv(o.uv);
                 return o;
             }
 
@@ -337,8 +342,14 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
             float2 fragMask(v2f i) : SV_Target
             {
-                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-                float3 world = WorldPosition(i.uvDepth, depth);
+                // Use the same full-resolution pixel for depth and for the camera ray.
+                // A mask texel centered between two depth texels can otherwise sample
+                // one triangle's depth and reconstruct a position on the other.
+                float2 cell = floor(i.uv * _FoVMaskSize.xy);
+                float2 uv = (2.0 * cell + 0.5) / _MainTex_TexelSize.zw;
+                float2 depthUv = CameraDepthUv(uv);
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
+                float3 world = WorldPosition(depthUv, depth);
                 float3 normal = ReceiverNormal(world);
                 if (IsSky(depth))
                     return float2(1.0, 0.0);
@@ -356,7 +367,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(raw))
                     return sceneColor;
 
-                float2 pos = i.uv * _FoVMaskSize.xy - 0.5;
+                float2 pos = (i.uv * _MainTex_TexelSize.zw - 0.5) * 0.5;
                 float2 baseUv = (floor(pos) + 0.5) * _FoVMaskSize.zw;
                 float2 step = _FoVMaskSize.zw;
                 float2 a = tex2Dlod(_FoVMask, float4(baseUv, 0, 0)).rg;
@@ -372,11 +383,14 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float total = dot(weights, 1.0);
                 float lo = min(min(a.x, b.x), min(c.x, d.x));
                 float hi = max(max(a.x, b.x), max(c.x, d.x));
-                // Thin foreground geometry and sharp contact silhouettes retain full resolution.
+                // Blend smoothly into full-resolution evaluation at depth breaks and
+                // sharp contacts. A hard switch makes those pixels flicker in motion.
+                float confidence = smoothstep(0.20, 0.50, total) * (1.0 - smoothstep(0.58, 0.76, hi - lo));
+                float filtered = dot(weights, float4(a.x, b.x, c.x, d.x)) / max(total, 1e-5);
                 [branch]
-                if (total < 0.20 || hi - lo > 0.70)
-                    return Shade(sceneColor, Visibility(world, normal));
-                return Shade(sceneColor, dot(weights, float4(a.x, b.x, c.x, d.x)) / total);
+                if (confidence < 1.0)
+                    filtered = lerp(Visibility(world, normal), filtered, confidence);
+                return Shade(sceneColor, filtered);
             }
         ENDCG
         Pass

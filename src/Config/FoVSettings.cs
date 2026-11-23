@@ -29,6 +29,12 @@ namespace TSDynamicFoV.Config
         Pcss = 3
     }
 
+    public enum PcssRenderResolution
+    {
+        Full = 0,
+        Half = 1
+    }
+
     public enum FoVPreset
     {
         Foundry = 0,
@@ -71,6 +77,7 @@ namespace TSDynamicFoV.Config
         public ConfigEntry<PcfQuality> PcfQualityMode { get; }
         public ConfigEntry<float> PcfRadius { get; }
         public ConfigEntry<float> PcssSourceRadius { get; }
+        public ConfigEntry<PcssRenderResolution> PcssResolution { get; }
         public ConfigEntry<float> SelfRevealRadius { get; }
         public ConfigEntry<float> EyeHeightOffset { get; }
 
@@ -193,6 +200,12 @@ namespace TSDynamicFoV.Config
                 "PcssSourceRadius",
                 0.10f,
                 new ConfigDescription("Радиус источника для контактной полутени PCSS (тайлы).", new AcceptableValueRange<float>(0.01f, 0.5f)));
+
+            PcssResolution = config.Bind(
+                "Точность и края",
+                "PcssRenderResolution",
+                PcssRenderResolution.Full,
+                "Разрешение экранной маски PCSS. Full — полное, Half — половина ширины и высоты. Размер cubemap задаётся отдельно.");
 
             PcfRadius = config.Bind(
                 "Точность и края",
@@ -323,6 +336,7 @@ namespace TSDynamicFoV.Config
             PcfQualityMode.Value = PcfQuality.Smooth9Tap;
             PcfRadius.Value = 0.02f;
             PcssSourceRadius.Value = 0.10f;
+            PcssResolution.Value = PcssRenderResolution.Full;
             SelfRevealRadius.Value = 0.65f;
             EyeHeightOffset.Value = 0.0f;
             CubemapResolution.Value = CubemapResolutionOption.Res1024;
