@@ -365,6 +365,13 @@ namespace TSDynamicFoV.UI
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.Label("Края, геометрия и производительность", _sectionStyle);
 
+            bool simplify = GUILayout.Toggle(_settings.SimplifyRoofs.Value, " Упрощённые скаты крыш");
+            if (simplify != _settings.SimplifyRoofs.Value)
+            {
+                _settings.SimplifyRoofs.Value = simplify;
+                _onRecaptureRequested?.Invoke();
+            }
+
             GUILayout.Label("Фильтр теней", _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
             GUILayout.BeginHorizontal();
@@ -458,6 +465,7 @@ namespace TSDynamicFoV.UI
                 GUILayout.Label($"Пост-процесс активен: {(_snapshot.RendererAttached ? "Да" : "Нет")} (вес {_snapshot.CurrentWeight:0.00})", _mutedStyle);
                 GUILayout.Label($"Источников: {_snapshot.ActiveSourceCount} ({_snapshot.ActiveSourceNames})", _mutedStyle);
                 GUILayout.Label($"Захват cubemap: {_snapshot.LastCaptureMs:0.00} мс | Всего: {_snapshot.TotalCaptures} | В очереди: {_snapshot.PendingDirtyCount}", _mutedStyle);
+                GUILayout.Label($"Упрощённых моделей крыш: {RoofCapturePatch.ProxyCount}", _mutedStyle);
                 GUILayout.Label($"SyncCounter доски: {_snapshot.BoardSyncCounter}", _mutedStyle);
                 if (!string.IsNullOrEmpty(_snapshot.LastCaptureError))
                     GUILayout.Label($"Ошибка: {_snapshot.LastCaptureError}", _labelStyle);

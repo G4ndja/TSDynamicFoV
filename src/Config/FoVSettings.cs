@@ -78,6 +78,7 @@ namespace TSDynamicFoV.Config
         public ConfigEntry<float> PcfRadius { get; }
         public ConfigEntry<float> PcssSourceRadius { get; }
         public ConfigEntry<PcssRenderResolution> PcssResolution { get; }
+        public ConfigEntry<bool> SimplifyRoofs { get; }
         public ConfigEntry<bool> PcssTemporalFilter { get; }
         public ConfigEntry<float> SelfRevealRadius { get; }
         public ConfigEntry<float> EyeHeightOffset { get; }
@@ -208,6 +209,8 @@ namespace TSDynamicFoV.Config
                 PcssRenderResolution.Full,
                 "Разрешение экранной маски PCSS. Full — полное, Half — половина ширины и высоты. Размер cubemap задаётся отдельно.");
 
+            SimplifyRoofs = config.Bind("Точность и края", "SimplifyRoofs", true,
+                "Использовать гладкие скаты для захвата теней FoV.");
             PcssTemporalFilter = config.Bind(
                 "Точность и края",
                 "PcssTemporalFilter",
@@ -344,6 +347,7 @@ namespace TSDynamicFoV.Config
             PcfRadius.Value = 0.02f;
             PcssSourceRadius.Value = 0.10f;
             PcssResolution.Value = PcssRenderResolution.Full;
+            SimplifyRoofs.Value = true;
             PcssTemporalFilter.Value = true;
             SelfRevealRadius.Value = 0.65f;
             EyeHeightOffset.Value = 0.0f;

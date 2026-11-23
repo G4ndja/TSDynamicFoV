@@ -59,6 +59,7 @@ namespace TSDynamicFoV.Rendering
         private DragUpdateMode _lastDragMode;
         private bool _resourcesInitialized;
 
+        public bool SimplifyRoofs { get; set; }
         public RenderTexture CubeArray => _cubeArray;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedParams { get; } = new Vector4[MaxSlots];
@@ -329,6 +330,7 @@ namespace TSDynamicFoV.Rendering
                 QualitySettings.shadowDistance = 0f;
 
                 var eyePos = new float3(source.EyeX, source.EyeY, source.EyeZ);
+                RoofCapturePatch.CaptureCamera = SimplifyRoofs ? _captureCamera : null;
                 boardPresentation.CullAndRenderOccludersToCubemap(
                     _captureCamera,
                     eyePos,
@@ -361,6 +363,7 @@ namespace TSDynamicFoV.Rendering
             }
             finally
             {
+                RoofCapturePatch.CaptureCamera = null;
                 QualitySettings.shadowDistance = savedShadowDistance;
                 SharedBatchRenderer.SetBatchShadowRenderingState(true);
             }
