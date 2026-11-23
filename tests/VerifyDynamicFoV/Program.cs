@@ -8,7 +8,7 @@ using TSDynamicFoV.Core;
 
 namespace TSDynamicFoV.Config
 {
-    public enum DragUpdateMode { Smooth, Reduced, OnStop, Immediate }
+    public enum DragUpdateMode { Smooth, Reduced, OnStop, Immediate, Smooth60Hz }
 
     public enum VisionSourceMode
     {
@@ -163,13 +163,32 @@ namespace VerifyDynamicFoV
         private static void TestMovementCapture()
         {
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.02), "Smooth mode waits for its interval");
-            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, 0.04), "Smooth mode updates during movement");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth, 1f, 0, -0.007), "Smooth mode updates during movement");
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, 0.04), "Reduced mode uses a longer interval");
-            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, 0.07), "Reduced mode eventually updates");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Reduced, 1f, 0, -0.003), "Reduced mode eventually updates");
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 1f, 0.04, 1), "OnStop skips active movement");
             Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 0.001f, 0.09, 1), "OnStop refreshes the final position");
             Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.OnStop, 0, 0.09, 1), "OnStop skips a position already captured");
             Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Immediate, 1f, 0, 0), "Immediate mode has no interval");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth60Hz, 1f, 0, 0.001), "60 Hz mode waits for its deadline");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth60Hz, 0.00025f, 0, 0.0002), "60 Hz mode accepts small movements and sub-millisecond jitter");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth60Hz, 0.00001f, 0, 0), "60 Hz mode filters movement below its threshold");
+
+            double interval = FoVLogic.GetMovementCaptureInterval(DragUpdateMode.Smooth60Hz);
+            double deadline = interval;
+            int captures = 0;
+            for (int frame = 1; frame <= 144; frame++)
+            {
+                double now = frame / 144.0;
+                if (!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Smooth60Hz, 1f, 0, deadline - now))
+                    continue;
+
+                captures++;
+                deadline = FoVLogic.AdvanceMovementCaptureDeadline(deadline, now, interval);
+            }
+            Assert(captures == 60, "60 Hz cadence does not round down to 48 Hz at 144 FPS");
+            Assert(FoVLogic.AdvanceMovementCaptureDeadline(deadline, 5, interval) == 5 + interval,
+                "Cadence discards elapsed intervals after idling");
         }
 
         private static void TestNeedsRecapture()

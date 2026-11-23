@@ -26,6 +26,7 @@ namespace TSDynamicFoV.Rendering
         private static readonly int SlopeBiasId = Shader.PropertyToID("_FoVSlopeBias");
         private static readonly int EdgeSoftnessId = Shader.PropertyToID("_FoVEdgeSoftness");
         private static readonly int PcfRadiusId = Shader.PropertyToID("_FoVPcfRadius");
+        private static readonly int CubeSizeId = Shader.PropertyToID("_FoVCubeSize");
         private static readonly int QualityId = Shader.PropertyToID("_FoVQuality");
 
         private Material _material;
@@ -100,6 +101,7 @@ namespace TSDynamicFoV.Rendering
             _material.SetFloat(SlopeBiasId, settings.ClampedSlopeBias);
             _material.SetFloat(EdgeSoftnessId, settings.ClampedEdgeSoftness);
             _material.SetFloat(PcfRadiusId, settings.ClampedPcfRadius);
+            _material.SetFloat(CubeSizeId, cubeArray.width);
             _material.SetInt(QualityId, (int)settings.PcfQualityMode.Value);
         }
 

@@ -416,6 +416,7 @@ namespace TSDynamicFoV.UI
             DrawDragModeButton("При стопе", DragUpdateMode.OnStop, dragMode);
             DrawDragModeButton("15 Гц", DragUpdateMode.Reduced, dragMode);
             DrawDragModeButton("30 Гц", DragUpdateMode.Smooth, dragMode);
+            DrawDragModeButton("60 Гц", DragUpdateMode.Smooth60Hz, dragMode);
             DrawDragModeButton("Сразу", DragUpdateMode.Immediate, dragMode);
             GUILayout.EndHorizontal();
 

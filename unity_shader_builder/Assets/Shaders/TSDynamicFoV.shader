@@ -43,6 +43,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float _FoVSlopeBias;
             float _FoVEdgeSoftness;
             float _FoVPcfRadius;
+            float _FoVCubeSize;
             int _FoVQuality;
 
             struct v2f
@@ -65,10 +66,6 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return o;
             }
 
-            float InterleavedGradientNoise(float2 pixelPos)
-            {
-                return frac(52.9829189 * frac(dot(pixelPos, float2(0.06711056, 0.00583715))));
-            }
 
             float SampleTapVisibility(float3 sampleDir, float slice, float dist, float bias, float soft)
             {
@@ -76,6 +73,65 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float occDist = sqrt(max(0.0, rawSq));
                 float diff = dist - (occDist + bias);
                 return 1.0 - smoothstep(0.0, soft, diff);
+            }
+
+            // Match the cubemap sampler's face axes and top-left UV origin.
+            void GetCubeFaceFrame(float3 dir, out float2 facePos, out float3 normal, out float3 u, out float3 v)
+            {
+                float3 magnitude = abs(dir);
+                if (magnitude.z >= max(magnitude.x, magnitude.y))
+                {
+                    float side = dir.z >= 0.0 ? 1.0 : -1.0;
+                    facePos = float2(side * dir.x, -dir.y) / magnitude.z;
+                    normal = float3(0.0, 0.0, side);
+                    u = float3(side, 0.0, 0.0);
+                    v = float3(0.0, -1.0, 0.0);
+                }
+                else if (magnitude.y >= magnitude.x)
+                {
+                    float side = dir.y >= 0.0 ? 1.0 : -1.0;
+                    facePos = float2(dir.x, side * dir.z) / magnitude.y;
+                    normal = float3(0.0, side, 0.0);
+                    u = float3(1.0, 0.0, 0.0);
+                    v = float3(0.0, 0.0, side);
+                }
+                else
+                {
+                    float side = dir.x >= 0.0 ? 1.0 : -1.0;
+                    facePos = float2(-side * dir.z, -dir.y) / magnitude.x;
+                    normal = float3(side, 0.0, 0.0);
+                    u = float3(0.0, 0.0, -side);
+                    v = float3(0.0, -1.0, 0.0);
+                }
+            }
+
+            float SampleFilteredTap(float3 dir, float slice, float dist, float bias, float soft)
+            {
+                float2 facePos;
+                float3 normal, u, v;
+                GetCubeFaceFrame(dir, facePos, normal, u, v);
+                float2 texel = (facePos * 0.5 + 0.5) * _FoVCubeSize - 0.5;
+                float2 blend = frac(texel);
+
+                // Compare each depth first. Interpolating raw depths across a wall edge leaks light.
+                #if defined(SHADER_API_D3D11)
+                    float4 depthsSq = _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice));
+                    // Gather order is lower left, lower right, upper right, upper left.
+                    float4 visibility = 1.0 - smoothstep(0.0, soft, (dist - bias) - sqrt(max(0.0, depthsSq)));
+                    float top = lerp(visibility.w, visibility.z, blend.x);
+                    float bottom = lerp(visibility.x, visibility.y, blend.x);
+                #else
+                    float stepSize = 2.0 / _FoVCubeSize;
+                    float2 corner = (floor(texel) + 0.5) * stepSize - 1.0;
+                    float3 topLeft = normal + corner.x * u + corner.y * v;
+                    float3 right = stepSize * u;
+                    float3 down = stepSize * v;
+                    float top = lerp(SampleTapVisibility(topLeft, slice, dist, bias, soft),
+                                     SampleTapVisibility(topLeft + right, slice, dist, bias, soft), blend.x);
+                    float bottom = lerp(SampleTapVisibility(topLeft + down, slice, dist, bias, soft),
+                                        SampleTapVisibility(topLeft + right + down, slice, dist, bias, soft), blend.x);
+                #endif
+                return lerp(top, bottom, blend.y);
             }
 
             fixed4 frag(v2f i) : SV_Target
@@ -119,9 +175,6 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float3 worldPos = mul(_FoVCamToWorld, float4(viewPos, 1.0)).xyz;
 
                 float combinedVis = 0.0;
-                float angle = InterleavedGradientNoise(i.pos.xy) * 6.2831853;
-                float sinA, cosA;
-                sincos(angle, sinA, cosA);
 
                 [loop]
                 for (int idx = 0; idx < MAX_FOV_SOURCES; idx++)
@@ -168,38 +221,35 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                     }
                     else
                     {
-                        float3 upRef = abs(dir.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-                        float3 rawTangent = normalize(cross(upRef, dir));
-                        float3 rawBitangent = cross(dir, rawTangent);
+                        float3 upRef = abs(dir.y) < 0.9999 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                        float3 tangent = normalize(cross(upRef, dir)) * _FoVPcfRadius;
+                        float3 bitangent = cross(dir, tangent);
 
-                        float3 tangent = rawTangent * cosA + rawBitangent * sinA;
-                        float3 bitangent = -rawTangent * sinA + rawBitangent * cosA;
-
-                        float r = _FoVPcfRadius;
                         if (_FoVQuality == 1)
                         {
-                            losVis += SampleTapVisibility(dir, slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + tangent * r), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir - tangent * r), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + bitangent * r), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir - bitangent * r), slice, dist, bias, soft);
+                            losVis = SampleTapVisibility(dir, slice, dist, bias, soft)
+                                   + SampleTapVisibility(dir + tangent, slice, dist, bias, soft)
+                                   + SampleTapVisibility(dir - tangent, slice, dist, bias, soft)
+                                   + SampleTapVisibility(dir + bitangent, slice, dist, bias, soft)
+                                   + SampleTapVisibility(dir - bitangent, slice, dist, bias, soft);
                             losVis *= 0.2;
                         }
                         else
                         {
-                            float rInner = r * 0.55;
-                            float rDiag = r * 0.70710678;
+                            tangent *= 0.70710678;
+                            bitangent *= 0.70710678;
 
-                            losVis += SampleTapVisibility(dir, slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + tangent * rInner), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir - tangent * rInner), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + bitangent * rInner), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir - bitangent * rInner), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + (tangent + bitangent) * rDiag), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + (tangent - bitangent) * rDiag), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + (-tangent + bitangent) * rDiag), slice, dist, bias, soft);
-                            losVis += SampleTapVisibility(normalize(dir + (-tangent - bitangent) * rDiag), slice, dist, bias, soft);
-                            losVis *= (1.0 / 9.0);
+                            // Separable [1 2 1] tent. Directions depend only on the viewing ray.
+                            float center = SampleFilteredTap(dir, slice, dist, bias, soft);
+                            float crossVis = SampleFilteredTap(dir + tangent, slice, dist, bias, soft)
+                                           + SampleFilteredTap(dir - tangent, slice, dist, bias, soft)
+                                           + SampleFilteredTap(dir + bitangent, slice, dist, bias, soft)
+                                           + SampleFilteredTap(dir - bitangent, slice, dist, bias, soft);
+                            float corners = SampleFilteredTap(dir + tangent + bitangent, slice, dist, bias, soft)
+                                          + SampleFilteredTap(dir + tangent - bitangent, slice, dist, bias, soft)
+                                          + SampleFilteredTap(dir - tangent + bitangent, slice, dist, bias, soft)
+                                          + SampleFilteredTap(dir - tangent - bitangent, slice, dist, bias, soft);
+                            losVis = (4.0 * center + 2.0 * crossVis + corners) * (1.0 / 16.0);
                         }
                     }
 

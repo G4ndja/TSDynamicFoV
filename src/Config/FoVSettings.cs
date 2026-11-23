@@ -17,7 +17,8 @@ namespace TSDynamicFoV.Config
         Smooth = 0,
         Reduced = 1,
         OnStop = 2,
-        Immediate = 3
+        Immediate = 3,
+        Smooth60Hz = 4
     }
 
     public enum PcfQuality
@@ -219,7 +220,7 @@ namespace TSDynamicFoV.Config
                 "Производительность",
                 "DragUpdateMode",
                 DragUpdateMode.Smooth,
-                "Частота захвата при движении: Smooth (до 30 Гц), Reduced (до 15 Гц), OnStop, Immediate.");
+                "Частота захвата при движении: Smooth (до 30 Гц), Smooth60Hz (до 60 Гц), Reduced (до 15 Гц), OnStop, Immediate.");
 
             FadeSpeed = config.Bind(
                 "Производительность",

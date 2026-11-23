@@ -29,6 +29,7 @@ namespace TSDynamicFoV.Rendering
             public Vector3 LastLiveEyePos;
             public double LastMotionTime;
             public double LastAttemptTime;
+            public double NextMovementCaptureTime;
             public bool IsValid;
             public bool Dirty;
             public int LastUsedFrame;
@@ -55,6 +56,7 @@ namespace TSDynamicFoV.Rendering
         private int _currentResolution;
         private int _slotCapacity;
         private int _frameCounter;
+        private DragUpdateMode _lastDragMode;
         private bool _resourcesInitialized;
 
         public RenderTexture CubeArray => _cubeArray;
@@ -119,6 +121,13 @@ namespace TSDynamicFoV.Rendering
             AssignStableSlots(activeSources, sourceCount);
 
             double now = Time.unscaledTimeAsDouble;
+            double movementInterval = FoVLogic.GetMovementCaptureInterval(dragMode);
+            if (_lastDragMode != dragMode)
+            {
+                foreach (SlotState slot in _slots)
+                    slot.NextMovementCaptureTime = slot.LastAttemptTime + movementInterval;
+                _lastDragMode = dragMode;
+            }
             _dirtyCaptureOrder.Clear();
             _movingCaptureOrder.Clear();
             for (int i = 0; i < sourceCount; i++)
@@ -143,7 +152,7 @@ namespace TSDynamicFoV.Rendering
                 }
                 else if (FoVLogic.ShouldCaptureMovement(
                     dragMode, (slot.CapturedEyePos - liveEyePos).sqrMagnitude,
-                    now - slot.LastMotionTime, now - slot.LastAttemptTime))
+                    now - slot.LastMotionTime, slot.NextMovementCaptureTime - now))
                 {
                     _movingCaptureOrder.Add(i);
                 }
@@ -168,7 +177,10 @@ namespace TSDynamicFoV.Rendering
                     int srcIdx = _dirtyCaptureOrder[k];
                     int slotIdx = _sourceToSlot[srcIdx];
                     ResolvedVisionSource src = activeSources[srcIdx];
-                    _slots[slotIdx].LastAttemptTime = now;
+                    SlotState slot = _slots[slotIdx];
+                    slot.LastAttemptTime = now;
+                    slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
+                        slot.NextMovementCaptureTime, now, movementInterval);
                     if (CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger))
                     {
                         TotalCaptures++;
@@ -251,6 +263,7 @@ namespace TSDynamicFoV.Rendering
                 slot.Dirty = true;
                 slot.LastUsedFrame = _frameCounter;
                 slot.LastAttemptTime = double.NegativeInfinity;
+                slot.NextMovementCaptureTime = double.NegativeInfinity;
             }
         }
 

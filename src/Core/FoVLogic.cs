@@ -247,8 +247,19 @@ namespace TSDynamicFoV.Core
             return Math.Clamp(maxActiveSourceRange + 2f, 10f, Math.Clamp(configuredCaptureRange, 10f, 60f));
         }
 
+        // Permit sub-millisecond frame jitter without dropping every other frame at the target rate.
+        private const double CaptureTimeTolerance = 0.0005;
+
+        public static double GetMovementCaptureInterval(DragUpdateMode mode) => mode switch
+        {
+            DragUpdateMode.Smooth60Hz => 1.0 / 60.0,
+            DragUpdateMode.Smooth => 1.0 / 30.0,
+            DragUpdateMode.Reduced => 1.0 / 15.0,
+            _ => 0.0
+        };
+
         public static bool ShouldCaptureMovement(
-            DragUpdateMode mode, float distanceSq, double secondsSinceMotion, double secondsSinceCapture)
+            DragUpdateMode mode, float distanceSq, double secondsSinceMotion, double secondsUntilCapture)
         {
             if (mode == DragUpdateMode.Immediate)
                 return distanceSq > 0.0025f;
@@ -256,12 +267,26 @@ namespace TSDynamicFoV.Core
             if (secondsSinceMotion >= 0.08)
                 return distanceSq > 0.0001f;
 
+            if (secondsUntilCapture > CaptureTimeTolerance)
+                return false;
+
             return mode switch
             {
-                DragUpdateMode.Smooth => distanceSq > 0.01f && secondsSinceCapture >= 1.0 / 30.0,
-                DragUpdateMode.Reduced => distanceSq > 0.0289f && secondsSinceCapture >= 1.0 / 15.0,
+                DragUpdateMode.Smooth60Hz => distanceSq > 0.0001f,
+                DragUpdateMode.Smooth => distanceSq > 0.01f,
+                DragUpdateMode.Reduced => distanceSq > 0.0289f,
                 _ => false
             };
+        }
+
+        public static double AdvanceMovementCaptureDeadline(double deadline, double now, double interval)
+        {
+            // Preserve the cadence through ordinary frame delays. Start a fresh interval after idle
+            // time or a capture forced by a board change, so missed captures are never queued.
+            if (deadline > now - interval && deadline <= now + CaptureTimeTolerance)
+                return deadline + interval;
+
+            return now + interval;
         }
 
         public static float ComputeClearColorChannel(float captureRange)
