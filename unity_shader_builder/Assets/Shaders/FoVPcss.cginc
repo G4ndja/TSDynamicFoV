@@ -35,8 +35,10 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     planeHeight = abs(planeHeight);
     float3 localNormal = float3(dot(receiverNormal, u), dot(receiverNormal, v), dot(receiverNormal, n));
     float ground = smoothstep(0.65, 0.92, abs(receiverNormal.y));
-    // Tile relief is a height in the board, not a distance along a grazing ray.
-    float levelGround = smoothstep(0.97, 0.998, abs(receiverNormal.y)) * saturate(-delta.y / 0.25);
+    // For a receiver on a floor, use board height instead of extrapolating
+    // each triangle's normal. Test distant taps too: a grazing ray can reach
+    // the floor many tiles before the receiving pixel.
+    float floorWeight = smoothstep(0.84, 0.91, abs(receiverNormal.y)) * smoothstep(0.0, 0.10, -delta.y);
     float relief = ground * min(0.045, 0.012 + 0.07 * _FoVDepthBias);
     // Extrapolation across a nearly edge-on triangle must not expose a real
     // foreground wall. A well-defined floor plane can use a larger correction.
@@ -95,33 +97,39 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
             }
 
             float4 depth = sqrt(max(0.0, raw));
+            float4 gap = radialLimit - depth;
+            float4 radialMask = smoothstep(0.0, feather, gap);
             float4 mask = 1.0;
-            if (any(raw > solidSq))
+            if (floorWeight < 1.0 && any(raw > solidSq))
             {
-                float4 gap = radialLimit - depth;
                 float4 planeGap = planeHeight - (depth + bias) * cosine - relief;
                 float4 onPlane = smoothstep(0.0, max(0.002, feather * abs(cosine)), planeGap);
-                // Near-horizontal triangles can tilt in opposite directions inside one tile.
-                // Within the relief allowance, the local horizontal plane provides a second bound.
-                float4 heightAboveFloor = (depth + bias) * vertical - delta.y;
-                float4 aboveFloor = smoothstep(relief, relief + 0.01, heightAboveFloor);
-                onPlane = min(onPlane, lerp(1.0, aboveFloor, levelGround));
                 float4 distant = smoothstep(0.75 * correctionLimit, correctionLimit, gap);
-                mask = smoothstep(0.0, feather, gap) * max(onPlane, distant);
+                mask = radialMask * max(onPlane, distant);
             }
             x -= texel.x;
             y -= texel.y;
             float4 nearWeight = PcssTent(x, y, 1.0);
             float4 midWeight = PcssTent(x, y, 3.0);
             float4 wideWeight = PcssTent(x, y, wideRadius);
-            if (planeConfidence > 0.0)
+            float4 rejected = 0.0;
+            if (floorWeight < 1.0 && planeConfidence > 0.0)
             {
                 float4 planeError = abs(planeHeight - depth * cosine);
                 float4 coplanar = 1.0 - smoothstep(0.5 * planeTolerance, planeTolerance, planeError);
-                float4 rejected = mask * (planeConfidence * coplanar);
+                rejected = mask * (planeConfidence * coplanar);
                 mask -= rejected;
-                rejectedCoverage += float3(dot(nearWeight, rejected), dot(midWeight, rejected), dot(wideWeight, rejected));
             }
+            if (floorWeight > 0.0)
+            {
+                float4 heightAboveFloor = depth * vertical - delta.y;
+                // Ground tiles can have a shallow relief or a slightly raised
+                // occluder mesh. Keep this allowance independent of the PCSS bias.
+                float4 aboveFloor = smoothstep(0.065, 0.085, heightAboveFloor);
+                mask = lerp(mask, radialMask * aboveFloor, floorWeight);
+                rejected = lerp(rejected, radialMask * (1.0 - aboveFloor), floorWeight);
+            }
+            rejectedCoverage += float3(dot(nearWeight, rejected), dot(midWeight, rejected), dot(wideWeight, rejected));
             float4 wide = wideWeight * mask;
             coverage += float3(dot(nearWeight, mask), dot(midWeight, mask), dot(wide, 1.0));
             depthSum += dot(wide, depth);

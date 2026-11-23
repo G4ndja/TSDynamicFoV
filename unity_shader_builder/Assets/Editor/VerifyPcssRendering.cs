@@ -52,6 +52,7 @@ public static class VerifyPcssRendering
                 CheckMotionAndPenumbra(halfResolution);
                 CheckTemporal(camera, effect, pixels, receiver, command, halfResolution);
                 CheckGrazingRoof(camera, effect, pixels, receiver, command, roofCube, halfResolution);
+                CheckFloorRelief(camera, effect, pixels, receiver, command, roofCube, halfResolution);
                 effect.SetTexture("_FoVCubeArray", cube);
                 effect.SetFloat("_FoVCubeSize", Size);
             }
@@ -216,6 +217,89 @@ public static class VerifyPcssRendering
         Debug.Log($"PCSS grazing roof GPU check {(halfResolution ? "half" : "full")}: minimum brightness {darkest}/255 and sheltered patch stable over 8 frames.");
         effect.SetFloat("_FoVDepthBias", 0.30f);
         receiver.transform.rotation = Quaternion.identity;
+    }
+
+    private static void CheckFloorRelief(Camera camera, Material effect, Texture2D pixels, GameObject receiver,
+        CommandBuffer command, CubemapArray cube, bool halfResolution)
+    {
+        // The visible tile has small triangular facets. The occluder capture
+        // uses its nearly flat proxy plus a low fence between the eye and tile.
+        const int side = 33;
+        var points = new Vector3[side * side];
+        var triangles = new System.Collections.Generic.List<int>();
+        for (int z = 0; z < side; ++z)
+        for (int x = 0; x < side; ++x)
+        {
+            int i = z * side + x;
+            float height = x % 2 == 1 && z % 2 == 1 ? -0.027f : 0.021f;
+            points[i] = new Vector3((x - 16) * 0.16f, height, 11f + (z - 16) * 0.16f);
+            if (x < side - 1 && z < side - 1)
+                triangles.AddRange(new[] { i, i + side, i + 1, i + 1, i + side, i + side + 1 });
+        }
+        var filter = receiver.GetComponent<MeshFilter>();
+        var original = filter.sharedMesh;
+        var floor = new Mesh { vertices = points, triangles = triangles.ToArray() };
+        floor.RecalculateNormals();
+        filter.sharedMesh = floor;
+        receiver.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        receiver.transform.localScale = Vector3.one;
+        camera.transform.SetPositionAndRotation(new Vector3(0, 8, 11), Quaternion.Euler(90, 0, 0));
+        camera.orthographicSize = 0.6f;
+        effect.SetTexture("_FoVCubeArray", cube);
+        effect.SetFloat("_FoVCubeSize", RoofSize);
+        ConfigureCommand(command, effect, halfResolution);
+        try
+        {
+            var depth = new Color[RoofSize * RoofSize];
+            foreach (bool fenced in new[] { false, true })
+            {
+                var eye = new Vector3(0.02f, 0.42f, 0);
+                for (int y = 0; y < RoofSize; ++y)
+                for (int x = 0; x < RoofSize; ++x)
+                {
+                    var dir = new Vector3(2f * (x + 0.5f) / RoofSize - 1f, 1f - 2f * (y + 0.5f) / RoofSize, 1f);
+                    float floorZ = (0.035f - eye.y) / dir.y;
+                    float hit = floorZ > 0 && floorZ < 60f ? floorZ : 104f;
+                    Vector3 fence = eye + 4f * dir;
+                    if (fenced && Mathf.Abs(fence.x) < 0.38f && fence.y > 0.095f && fence.y < 0.6f)
+                        hit = Mathf.Min(hit, 4f);
+                    depth[y * RoofSize + x].r = hit * hit * dir.sqrMagnitude;
+                }
+                cube.SetPixels(depth, CubemapFace.PositiveZ, 0);
+                cube.Apply(false);
+                effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(eye.x, eye.y, eye.z, 60) });
+                foreach (float radius in new[] { 0.01f, 0.50f })
+                foreach (float bias in new[] { 0.02f, 0.30f })
+                {
+                    effect.SetFloat("_FoVPcssSourceRadius", radius);
+                    effect.SetFloat("_FoVDepthBias", bias);
+                    var result = Render(camera, effect, pixels);
+                    int litMin = 255, shadowMax = 0;
+                    for (int y = 6; y < Height - 6; ++y)
+                    {
+                        int row = y * Width;
+                        for (int x = 5; x < 55; ++x)
+                            litMin = Math.Min(litMin, result[row + x].r);
+                        for (int x = Width / 2 - 12; x <= Width / 2 + 12; ++x)
+                        {
+                            byte value = result[row + x].r;
+                            if (fenced) shadowMax = Math.Max(shadowMax, value);
+                            else litMin = Math.Min(litMin, value);
+                        }
+                    }
+                    if (litMin < 245 || (fenced && shadowMax > 8))
+                        throw new InvalidOperationException($"PCSS tile relief half={halfResolution}, fence={fenced}, r={radius}, bias={bias}: lit {litMin}, shadow {shadowMax}");
+                }
+            }
+            Debug.Log($"PCSS triangulated floor test passed, half={halfResolution}, with and without a low fence.");
+        }
+        finally
+        {
+            filter.sharedMesh = original;
+            Object.DestroyImmediate(floor);
+            effect.SetFloat("_FoVPcssSourceRadius", 0.50f);
+            effect.SetFloat("_FoVDepthBias", 0.30f);
+        }
     }
 
     private static void CheckTemporal(Camera camera, Material effect, Texture2D pixels, GameObject receiver,
