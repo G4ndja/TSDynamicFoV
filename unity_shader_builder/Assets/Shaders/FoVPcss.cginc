@@ -44,8 +44,15 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
         lerp(0.08, 0.55, ground * smoothstep(0.05, 0.35, planeHeight)));
 
     float wideRadius = ceil(lerp(3.0, 6.0, saturate((_FoVPcssSourceRadius - 0.10) / 0.40)));
+    // Oblique rays can hit the receiving plane many tiles closer than the center
+    // pixel. Confirm such a hit in plane-normal units before treating it as a blocker.
+    float planeTolerance = min(0.04, 0.018 + _FoVDepthBias * 0.03);
+    float grazing = 1.0 - smoothstep(pixelWidth * wideRadius, 2.0 * pixelWidth * wideRadius, planeHeight);
+    // A plane through the eye cannot reliably distinguish itself from a foreground wall.
+    float planeConfidence = grazing * smoothstep(0.035, 0.055, planeHeight);
     float2 first = floor(texel) - (wideRadius - 1.0);
     float3 coverage = 0.0;
+    float3 rejectedCoverage = 0.0;
     float depthSum = 0.0;
     float radialLimit = max(0.0, distance - bias);
     float farSq = radialLimit * radialLimit;
@@ -104,10 +111,19 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
             }
             x -= texel.x;
             y -= texel.y;
-            float4 wide = PcssTent(x, y, wideRadius) * mask;
-            coverage.x += dot(PcssTent(x, y, 1.0), mask);
-            coverage.y += dot(PcssTent(x, y, 3.0), mask);
-            coverage.z += dot(wide, 1.0);
+            float4 nearWeight = PcssTent(x, y, 1.0);
+            float4 midWeight = PcssTent(x, y, 3.0);
+            float4 wideWeight = PcssTent(x, y, wideRadius);
+            if (planeConfidence > 0.0)
+            {
+                float4 planeError = abs(planeHeight - depth * cosine);
+                float4 coplanar = 1.0 - smoothstep(0.5 * planeTolerance, planeTolerance, planeError);
+                float4 rejected = mask * (planeConfidence * coplanar);
+                mask -= rejected;
+                rejectedCoverage += float3(dot(nearWeight, rejected), dot(midWeight, rejected), dot(wideWeight, rejected));
+            }
+            float4 wide = wideWeight * mask;
+            coverage += float3(dot(nearWeight, mask), dot(midWeight, mask), dot(wide, 1.0));
             depthSum += dot(wide, depth);
         }
     }
@@ -117,9 +133,14 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     float gapRatio = max(0.0, radialLimit * coverage.z / max(1e-6, depthSum) - 1.0);
     float radius = 1.0 + _FoVPcssSourceRadius * gapRatio / max(pixelWidth, 1e-5);
     float wideNorm = wideRadius * wideRadius;
-    float mid = coverage.y / 81.0;
-    float occlusion = lerp(coverage.x, mid, saturate((radius - 1.0) * 0.5));
-    occlusion = lerp(occlusion, coverage.z / (wideNorm * wideNorm),
+    // When the central rays confirm a real blocker, rejected plane hits have
+    // unknown visibility behind the surface. They must not dilute solid shadows.
+    float centerEvidence = coverage.x / max(0.001, 1.0 - rejectedCoverage.x);
+    float confidence = smoothstep(0.65, 0.98, centerEvidence) * smoothstep(0.015, 0.10, coverage.x);
+    float3 weight = float3(1.0, 81.0, wideNorm * wideNorm);
+    float3 occlusionAtRadius = saturate(coverage / max(0.001, weight - confidence * rejectedCoverage));
+    float occlusion = lerp(occlusionAtRadius.x, occlusionAtRadius.y, saturate((radius - 1.0) * 0.5));
+    occlusion = lerp(occlusion, occlusionAtRadius.z,
                      saturate((radius - 3.0) / max(1.0, wideRadius - 3.0)));
     return saturate(1.0 - occlusion);
 }

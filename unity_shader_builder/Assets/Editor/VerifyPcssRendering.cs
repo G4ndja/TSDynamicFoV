@@ -9,6 +9,7 @@ using Object = UnityEngine.Object;
 public static class VerifyPcssRendering
 {
     private const int Size = 256;
+    private const int RoofSize = 1024;
     private const int Width = 513;
     private const int Height = 129;
 
@@ -18,6 +19,7 @@ public static class VerifyPcssRendering
         var bundle = AssetBundle.LoadFromFile(Path.GetFullPath(path));
         var effect = new Material(bundle.LoadAllAssets<Shader>()[0]);
         var cube = new CubemapArray(Size, 1, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point };
+        var roofCube = new CubemapArray(RoofSize, 1, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point };
         var target = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
         var pixels = new Texture2D(Width, Height, TextureFormat.RGBA32, false, true);
         var camera = new GameObject("FoV test camera").AddComponent<Camera>();
@@ -49,6 +51,9 @@ public static class VerifyPcssRendering
                 ConfigureCommand(command, effect, halfResolution);
                 CheckMotionAndPenumbra(halfResolution);
                 CheckTemporal(camera, effect, pixels, receiver, command, halfResolution);
+                CheckGrazingRoof(camera, effect, pixels, receiver, command, roofCube, halfResolution);
+                effect.SetTexture("_FoVCubeArray", cube);
+                effect.SetFloat("_FoVCubeSize", Size);
             }
 
             void CheckMotionAndPenumbra(bool halfResolution)
@@ -111,6 +116,7 @@ public static class VerifyPcssRendering
             Object.DestroyImmediate(receiver);
             Object.DestroyImmediate(effect);
             Object.DestroyImmediate(cube);
+            Object.DestroyImmediate(roofCube);
             Object.DestroyImmediate(pixels);
             Object.DestroyImmediate(target);
             bundle.Unload(true);
@@ -139,6 +145,77 @@ public static class VerifyPcssRendering
             command.Blit(color, BuiltinRenderTextureType.CameraTarget, effect, 0);
         }
         command.ReleaseTemporaryRT(color);
+    }
+
+    private static void CheckGrazingRoof(Camera camera, Material effect, Texture2D pixels, GameObject receiver,
+        CommandBuffer command, CubemapArray cube, bool halfResolution)
+    {
+        // The same inclined surface is present in the camera depth buffer and
+        // the cubemap. A near-tangential ray may reach a different part of it first.
+        var normal = new Vector3(0, 0.78f, -0.626f).normalized;
+        receiver.transform.SetPositionAndRotation(-normal * 0.005f, Quaternion.FromToRotation(Vector3.up, normal));
+        receiver.transform.localScale = new Vector3(160, 0.01f, 160);
+        camera.transform.SetPositionAndRotation(new Vector3(0, 40, 28), Quaternion.Euler(90, 0, 0));
+        camera.orthographicSize = 2;
+        effect.SetFloat("_FoVDepthBias", 0.15f);
+        ConfigureCommand(command, effect, halfResolution);
+        effect.SetTexture("_FoVCubeArray", cube);
+        effect.SetFloat("_FoVCubeSize", RoofSize);
+
+        var clear = new Color[RoofSize * RoofSize];
+        for (int idx = 0; idx < clear.Length; ++idx)
+            clear[idx].r = 10801f;
+        for (int face = 0; face < 6; ++face)
+            cube.SetPixels(clear, (CubemapFace)face, 0);
+
+        var faceDepths = new Color[RoofSize * RoofSize];
+        int darkest = 255;
+        for (int frame = 0; frame < 16; ++frame)
+        {
+            bool withWall = frame >= 8;
+            int motionStep = frame % 8;
+            float z = motionStep * 0.11f;
+            var eye = new Vector3(motionStep * 0.027f, -normal.z / normal.y * z, z) + normal * (0.075f + motionStep * 0.024f);
+            for (int y = 0; y < RoofSize; ++y)
+            for (int x = 0; x < RoofSize; ++x)
+            {
+                var ray = new Vector3(2f * (x + 0.5f) / RoofSize - 1f, 1f - 2f * (y + 0.5f) / RoofSize, 1f);
+                float alongRay = -Vector3.Dot(normal, eye) / Vector3.Dot(normal, ray);
+                float squared = alongRay > 0f && alongRay <= 60f ? alongRay * alongRay * ray.sqrMagnitude : 10801f;
+
+                float wallZ = 12f - eye.z;
+                Vector3 hit = eye + wallZ * ray;
+                if (withWall && Mathf.Abs(hit.x) < 1.55f && hit.y > 5f && hit.y < 15f)
+                    squared = Mathf.Min(squared, wallZ * wallZ * ray.sqrMagnitude);
+                faceDepths[y * RoofSize + x].r = squared;
+            }
+            cube.SetPixels(faceDepths, CubemapFace.PositiveZ, 0);
+            cube.Apply(false);
+            effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(eye.x, eye.y, eye.z, 60) });
+            var result = Render(camera, effect, pixels);
+            if (withWall)
+            {
+                int middle = Height / 2 * Width;
+                int center = middle + Width / 2;
+                int brightestShadow = 0;
+                for (int y = -12; y <= 12; ++y)
+                for (int x = -12; x <= 12; ++x)
+                    brightestShadow = Math.Max(brightestShadow, result[center + y * Width + x].r);
+                if (brightestShadow > 4 || result[middle + 4].r < 250)
+                    throw new InvalidOperationException($"Roof shadow check failed at step {motionStep}: shadow maximum {brightestShadow}, open {result[middle + 4].r}.");
+            }
+            else
+            {
+                foreach (var sample in result)
+                    darkest = Math.Min(darkest, sample.r);
+            }
+        }
+
+        if (darkest < 248)
+            throw new InvalidOperationException($"Roof generated spurious self-shadow, darkest value {darkest}/255");
+        Debug.Log($"PCSS grazing roof GPU check {(halfResolution ? "half" : "full")}: minimum brightness {darkest}/255 and sheltered patch stable over 8 frames.");
+        effect.SetFloat("_FoVDepthBias", 0.30f);
+        receiver.transform.rotation = Quaternion.identity;
     }
 
     private static void CheckTemporal(Camera camera, Material effect, Texture2D pixels, GameObject receiver,

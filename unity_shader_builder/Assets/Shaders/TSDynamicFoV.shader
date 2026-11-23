@@ -225,7 +225,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
             float3 WorldPosition(float2 uv, float rawDepth)
             {
-                float3 viewPos;
+                float3 viewPos = 0.0;
                 if (unity_OrthoParams.w > 0.5)
                 {
                     #if defined(UNITY_REVERSED_Z)
@@ -250,10 +250,52 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return mul(_FoVCamToWorld, float4(viewPos, 1.0)).xyz;
             }
 
-            float3 ReceiverNormal(float3 worldPos)
+            #if defined(FOV_PCSS)
+            float3 ReceiverTangent(float2 uv, float rawDepth, float2 step, float3 worldPos)
+            {
+                // Device depth is linear across a triangle in screen space. Fit over
+                // a wider span to avoid amplifying depth quantization at grazing angles.
+                // The nearer taps reject spans that cross a silhouette or a crease.
+                const float span = 8.0;
+                float2 minus = uv - step * span;
+                float2 plus = uv + step * span;
+                float nearMinus = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv - step);
+                float nearPlus = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv + step);
+                float farMinus = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, minus);
+                float farPlus = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, plus);
+                float errorMinus = abs(nearMinus - lerp(rawDepth, farMinus, rcp(span)));
+                float errorPlus = abs(nearPlus - lerp(rawDepth, farPlus, rcp(span)));
+                bool fitMinus = all(minus >= 0.0) && errorMinus <= 1.2e-7 + 0.05 * abs(nearMinus - rawDepth);
+                bool fitPlus = all(plus <= 1.0) && errorPlus <= 1.2e-7 + 0.05 * abs(nearPlus - rawDepth);
+                float slopeMinus = farMinus - rawDepth;
+                float slopePlus = farPlus - rawDepth;
+                float slopeMismatch = abs(slopeMinus + slopePlus);
+                float slopeTolerance = 2.4e-7 + 0.03 * max(abs(slopeMinus), abs(slopePlus));
+                bool useCenteredSpan = fitMinus && fitPlus && slopeMismatch <= slopeTolerance;
+                bool useWideSpan = fitMinus || fitPlus;
+                bool chooseNearMinus = all(uv - step >= 0.0) &&
+                    (any(uv + step > 1.0) || abs(nearMinus - rawDepth) < abs(nearPlus - rawDepth));
+                bool useMinus = useWideSpan ? (fitMinus && (!fitPlus || errorMinus <= errorPlus)) : chooseNearMinus;
+                float direction = useMinus ? -1.0 : 1.0;
+                float offset = useWideSpan ? span : 1.0;
+                float neighborDepth = useWideSpan ? (useMinus ? farMinus : farPlus) : (useMinus ? nearMinus : nearPlus);
+                float3 tangent = 0.0;
+                [branch]
+                if (useCenteredSpan)
+                    tangent = WorldPosition(plus, farPlus) - WorldPosition(minus, farMinus);
+                else
+                    tangent = direction * (WorldPosition(uv + step * (offset * direction), neighborDepth) - worldPos);
+                return tangent;
+            }
+            #endif
+
+            float3 ReceiverNormal(float3 worldPos, float2 uv, float rawDepth)
             {
                 #if defined(FOV_PCSS)
-                float3 surface = cross(ddx(worldPos), ddy(worldPos));
+                float2 texel = rcp(_MainTex_TexelSize.zw);
+                float3 horizontal = ReceiverTangent(uv, rawDepth, float2(texel.x, 0.0), worldPos);
+                float3 vertical = ReceiverTangent(uv, rawDepth, float2(0.0, texel.y), worldPos);
+                float3 surface = cross(horizontal, vertical);
                 return surface * rsqrt(max(dot(surface, surface), 1e-24));
                 #else
                 return 0.0;
@@ -339,11 +381,10 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             {
                 float4 sceneColor = tex2D(_MainTex, i.uv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-                float3 world = WorldPosition(i.uvDepth, depth);
-                float3 normal = ReceiverNormal(world);
                 if (IsSky(depth) || _FoVEnabledWeight <= 0.0001 || _FoVSourceCount <= 0)
                     return sceneColor;
-                return Shade(sceneColor, Visibility(world, normal));
+                float3 world = WorldPosition(i.uvDepth, depth);
+                return Shade(sceneColor, Visibility(world, ReceiverNormal(world, i.uvDepth, depth)));
             }
 
             float2 fragMask(v2f i) : SV_Target
@@ -356,16 +397,15 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float2 uv = (pixel + 0.5) / _MainTex_TexelSize.zw;
                 float2 depthUv = CameraDepthUv(uv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
-                float3 world = WorldPosition(depthUv, depth);
-                float3 normal = ReceiverNormal(world);
                 if (IsSky(depth))
                     return float2(1.0, 0.0);
-                return float2(Visibility(world, normal), EyeDepth(depth));
+                float3 world = WorldPosition(depthUv, depth);
+                return float2(Visibility(world, ReceiverNormal(world, depthUv, depth)), EyeDepth(depth));
             }
 
-            float ResolveHalf(float2 uv, float depth, float slope, float3 world, float3 normal)
+            float ResolveHalf(v2f i, float rawDepth, float depth, float slope, float3 world)
             {
-                float2 pos = (uv * _MainTex_TexelSize.zw - 0.5 - _FoVMaskPhase) * 0.5;
+                float2 pos = (i.uv * _MainTex_TexelSize.zw - 0.5 - _FoVMaskPhase) * 0.5;
                 float2 baseUv = (floor(pos) + 0.5) * _FoVMaskSize.zw;
                 float2 step = _FoVMaskSize.zw;
                 float2 a = tex2Dlod(_FoVMask, float4(baseUv, 0, 0)).rg;
@@ -387,7 +427,10 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float filtered = dot(weights, float4(a.x, b.x, c.x, d.x)) / max(total, 1e-5);
                 [branch]
                 if (confidence < 1.0)
+                {
+                    float3 normal = ReceiverNormal(world, i.uvDepth, rawDepth);
                     filtered = lerp(Visibility(world, normal), filtered, confidence);
+                }
                 return filtered;
             }
 
@@ -395,13 +438,12 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             {
                 float4 sceneColor = tex2D(_MainTex, i.uv);
                 float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-                float3 world = WorldPosition(i.uvDepth, raw);
-                float3 normal = ReceiverNormal(world);
                 float depth = EyeDepth(raw);
                 float slope = abs(ddx(depth)) + abs(ddy(depth));
                 if (IsSky(raw))
                     return sceneColor;
-                return Shade(sceneColor, ResolveHalf(i.uv, depth, slope, world, normal));
+                float3 world = WorldPosition(i.uvDepth, raw);
+                return Shade(sceneColor, ResolveHalf(i, raw, depth, slope, world));
             }
 
             float AccumulateHistory(float current, float3 world)
@@ -442,19 +484,18 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float2 fragHistory(v2f i) : SV_Target
             {
                 float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-                float3 world = WorldPosition(i.uvDepth, raw);
-                float3 normal = ReceiverNormal(world);
                 float depth = EyeDepth(raw);
                 float slope = abs(ddx(depth)) + abs(ddy(depth));
                 if (IsSky(raw))
                     return float2(1.0, 0.0);
 
+                float3 world = WorldPosition(i.uvDepth, raw);
                 float visibility;
                 [branch]
                 if (_FoVMaskSize.x > 0.0)
-                    visibility = ResolveHalf(i.uv, depth, slope, world, normal);
+                    visibility = ResolveHalf(i, raw, depth, slope, world);
                 else
-                    visibility = Visibility(world, normal);
+                    visibility = Visibility(world, ReceiverNormal(world, i.uvDepth, raw));
                 return float2(AccumulateHistory(visibility, world), depth);
             }
 
