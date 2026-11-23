@@ -42,6 +42,7 @@ public static class VerifyPcssRendering
             effect.SetFloat("_FoVDepthBias", 0.30f);
             effect.SetFloat("_FoVSlopeBias", 0.015f);
             effect.SetFloat("_FoVEnabledWeight", 1);
+            effect.SetVector("_FoVShadowStyle", new Vector4(1, 0, 0, 0));
             effect.SetVectorArray("_FoVSourceParams", new[] { new Vector4(0, 1, 0, 1) });
 
             camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, command);
@@ -74,6 +75,15 @@ public static class VerifyPcssRendering
                     foreach (var value in Render(camera, effect, pixels))
                         if (value.r > 2) throw new InvalidOperationException("Light leak behind a solid blocker in frame " + frame);
                 }
+
+                effect.SetVector("_FoVShadowStyle", new Vector4(0.5f, 0.5f, 1f, 0f));
+                var colored = Render(camera, effect, pixels)[Width * Height / 2];
+                if (colored.r == 0 || colored.r >= colored.g || colored.g >= colored.b || colored.b >= 250)
+                    throw new InvalidOperationException("Custom preset failed to produce a partially lit, cool shadow.");
+                effect.SetVector("_FoVShadowStyle", Vector4.zero);
+                if (Render(camera, effect, pixels)[Width * Height / 2].r < 253)
+                    throw new InvalidOperationException("Neutral preset still darkens the scene.");
+                effect.SetVector("_FoVShadowStyle", new Vector4(1, 0, 0, 0));
 
                 // At the same angular scale a single blocker edge must broaden with separation.
                 for (int y = 0; y < Size; ++y)

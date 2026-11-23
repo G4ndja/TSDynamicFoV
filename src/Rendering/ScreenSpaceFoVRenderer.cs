@@ -1,5 +1,6 @@
 using System;
 using TSDynamicFoV.Config;
+using TSDynamicFoV.Presets;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -24,6 +25,7 @@ namespace TSDynamicFoV.Rendering
         private static readonly int SourcePosRangeId = Shader.PropertyToID("_FoVSourcePosRange");
         private static readonly int SourceParamsId = Shader.PropertyToID("_FoVSourceParams");
         private static readonly int EnabledWeightId = Shader.PropertyToID("_FoVEnabledWeight");
+        private static readonly int ShadowStyleId = Shader.PropertyToID("_FoVShadowStyle");
         private static readonly int DepthBiasId = Shader.PropertyToID("_FoVDepthBias");
         private static readonly int SlopeBiasId = Shader.PropertyToID("_FoVSlopeBias");
         private static readonly int EdgeSoftnessId = Shader.PropertyToID("_FoVEdgeSoftness");
@@ -70,7 +72,7 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
-        public void UpdateFrame(
+        internal void UpdateFrame(
             Camera camera,
             bool shouldRender,
             float effectiveWeight,
@@ -79,6 +81,7 @@ namespace TSDynamicFoV.Rendering
             Vector4[] posRange,
             Vector4[] sourceParams,
             FoVSettings settings,
+            ShadowPreset preset = null,
             int boardCounter = 0,
             string[] sourceIds = null)
         {
@@ -89,7 +92,7 @@ namespace TSDynamicFoV.Rendering
                 depthCube == null ||
                 sourceCount <= 0 ||
                 effectiveWeight <= 0.0001f ||
-                settings == null)
+                settings == null || preset == null)
             {
                 DetachCommandBuffer();
                 _history.Dispose();
@@ -130,6 +133,7 @@ namespace TSDynamicFoV.Rendering
             _material.SetVectorArray(SourcePosRangeId, posRange);
             _material.SetVectorArray(SourceParamsId, sourceParams);
             _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
+            _material.SetVector(ShadowStyleId, new Vector4(preset.Darkness * 0.01f, preset.Desaturation * 0.01f, preset.CoolTint * 0.01f, 0));
             _material.SetFloat(DepthBiasId, FoVSettings.DepthBias);
             _material.SetFloat(SlopeBiasId, FoVSettings.SlopeBias);
             _material.SetFloat(EdgeSoftnessId, FoVSettings.EdgeSoftness);

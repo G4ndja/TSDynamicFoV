@@ -1,6 +1,8 @@
 using System;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
+using TSDynamicFoV.Net;
+using TSDynamicFoV.Presets;
 using TSDynamicFoV.Rendering;
 using UnityEngine;
 
@@ -22,8 +24,14 @@ namespace TSDynamicFoV.UI
 
         private readonly FoVSettings _settings;
         private readonly Action _onRecaptureRequested;
+        private readonly PresetSession _presets;
+        private readonly Action<PresetLibrary> _editPresets;
+        private enum Tab { Presets, Graphics, Controls }
+        private Tab _tab;
+        private bool _renaming, _focusName;
+        private string _nameDraft;
 
-        private Rect _windowRect = new Rect(24f, 90f, 355f, 480f);
+        private Rect _windowRect = new Rect(24f, 90f, 440f, 546f);
         private Vector2 _scrollPos;
         private bool _isOpen;
         private bool _stylesInitialized;
@@ -44,6 +52,7 @@ namespace TSDynamicFoV.UI
         private GUIStyle _mutedStyle;
         private GUIStyle _buttonStyle;
         private GUIStyle _activeButtonStyle;
+        private GUIStyle _nameFieldStyle;
 
         public bool UsesVisionLimit { get; set; }
 
@@ -54,16 +63,22 @@ namespace TSDynamicFoV.UI
             {
                 _isOpen = value;
                 if (!_isOpen)
+                {
                     _rebindingTarget = RebindTarget.None;
+                    _renaming = false;
+                }
             }
         }
 
         public bool IsCapturingHotkey =>
-            (_isOpen && _rebindingTarget != RebindTarget.None) || Time.frameCount <= _suppressHotkeysUntilFrame;
+            (_isOpen && (_rebindingTarget != RebindTarget.None || _renaming)) || Time.frameCount <= _suppressHotkeysUntilFrame;
 
-        public FoVSettingsWindow(FoVSettings settings, Action onRecaptureRequested)
+        internal FoVSettingsWindow(FoVSettings settings, PresetSession presets, Action<PresetLibrary> editPresets,
+            Action onRecaptureRequested)
         {
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            _presets = presets;
+            _editPresets = editPresets;
             _onRecaptureRequested = onRecaptureRequested;
         }
 
@@ -75,11 +90,13 @@ namespace TSDynamicFoV.UI
             EnsureStyles();
             ProcessHotkeyCapture();
 
+            if (_presets.HasRemote) _renaming = false;
+            _windowRect.width = Mathf.Min(440f, Mathf.Max(300f, Screen.width - 20f));
+            _windowRect.height = Mathf.Min(546f, Mathf.Max(260f, Screen.height - 30f));
             float maxX = Mathf.Max(20f, Screen.width - _windowRect.width - 10f);
             float maxY = Mathf.Max(20f, Screen.height - _windowRect.height - 10f);
             _windowRect.x = Mathf.Clamp(_windowRect.x, 10f, maxX);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
-            _windowRect.height = Mathf.Min(480f, Mathf.Max(340f, Screen.height - 40f));
 
             _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
         }
@@ -163,38 +180,167 @@ namespace TSDynamicFoV.UI
         private void DrawWindowContents(int id)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"Dynamic FoV (Foundry) v{Plugin.PluginVersion}", _headerStyle);
+            GUILayout.Label("Поле зрения", _headerStyle);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(26f), GUILayout.Height(22f)))
+            GUILayout.Label($"v{Plugin.PluginVersion}", _mutedStyle);
+            if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(30f), GUILayout.Height(24f)))
                 IsOpen = false;
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(4f);
+            GUILayout.Space(8f);
+            GUILayout.BeginHorizontal();
+            DrawTab("Пресеты", Tab.Presets);
+            DrawTab("Графика", Tab.Graphics);
+            DrawTab("Управление", Tab.Controls);
+            GUILayout.EndHorizontal();
+            GUILayout.Space(8f);
             _scrollPos = GUILayout.BeginScrollView(_scrollPos);
-
-            DrawMainCard();
-            GUILayout.Space(6f);
-            DrawHotkeysCard();
-            GUILayout.Space(6f);
-            DrawSourceCard();
-            GUILayout.Space(6f);
-            DrawQualityCard();
-
+            switch (_tab)
+            {
+                case Tab.Presets:
+                    DrawPresets();
+                    break;
+                case Tab.Graphics:
+                    DrawQualityCard();
+                    break;
+                case Tab.Controls:
+                    DrawMainCard();
+                    GUILayout.Space(6f);
+                    DrawSourceCard();
+                    GUILayout.Space(6f);
+                    DrawHotkeysCard();
+                    GUILayout.Space(8f);
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("Пересчитать FoV", _buttonStyle))
+                        _onRecaptureRequested?.Invoke();
+                    if (GUILayout.Button("Сброс локальных настроек", _buttonStyle))
+                    {
+                        _rebindingTarget = RebindTarget.None;
+                        _settings.ResetToDefaults();
+                        _onRecaptureRequested?.Invoke();
+                    }
+                    GUILayout.EndHorizontal();
+                    break;
+            }
             GUILayout.EndScrollView();
 
-            GUILayout.Space(6f);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Пересчитать FoV", _buttonStyle, GUILayout.Height(26f)))
-                _onRecaptureRequested?.Invoke();
-            if (GUILayout.Button("Сброс настроек", _buttonStyle, GUILayout.Height(26f)))
+            GUI.DragWindow(new Rect(0f, 0f, _windowRect.width - 36f, 28f));
+        }
+
+        private void DrawTab(string label, Tab tab)
+        {
+            if (GUILayout.Button(label, _tab == tab ? _activeButtonStyle : _buttonStyle, GUILayout.Height(30f)) && _tab != tab)
             {
+                _tab = tab;
+                _scrollPos = Vector2.zero;
+                _renaming = false;
                 _rebindingTarget = RebindTarget.None;
-                _settings.ResetToDefaults();
-                _onRecaptureRequested?.Invoke();
+                GUI.FocusControl(null);
+            }
+        }
+
+        private void DrawPresets()
+        {
+            var library = _presets.Current;
+            bool editable = !_presets.HasRemote;
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label("Пресет сцены", _sectionStyle);
+            string status = _presets.IsPublisher ? "Ваш выбор видят игроки на этой доске."
+                : _presets.HasRemote ? "Видимость задаёт мастер."
+                : _presets.Following ? "Ожидаем пресеты мастера. Пока действует локальный пресет."
+                : "Действуют ваши локальные пресеты.";
+            GUILayout.Label(status, _mutedStyle);
+            GUILayout.Space(4f);
+            for (int i = 0; i < PresetLibrary.Count; ++i)
+            {
+                if (editable)
+                {
+                    if (GUILayout.Button(library[i].Name, library.Selected == i ? _activeButtonStyle : _buttonStyle,
+                        GUILayout.Height(27f)) && library.Selected != i)
+                    {
+                        _renaming = false;
+                        _editPresets(library.Select(i));
+                        GUI.FocusControl(null);
+                    }
+                }
+                else
+                    GUILayout.Label(library[i].Name, library.Selected == i ? _activeButtonStyle : _buttonStyle, GUILayout.Height(27f));
+            }
+            GUILayout.EndVertical();
+            GUILayout.Space(8f);
+
+            var preset = _presets.Current.Active;
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Вид теней", _sectionStyle);
+            GUILayout.FlexibleSpace();
+            if (editable && !_renaming && GUILayout.Button("Переименовать", _buttonStyle))
+            {
+                _nameDraft = preset.Name;
+                _renaming = _focusName = true;
             }
             GUILayout.EndHorizontal();
+            if (_renaming) DrawNameEditor();
 
-            GUI.DragWindow(new Rect(0f, 0f, _windowRect.width - 36f, 28f));
+            GUILayout.Space(4f);
+            int darkness = DrawPercent("Затемнение", preset.Darkness, editable);
+            int desaturation = DrawPercent("Обесцвечивание", preset.Desaturation, editable);
+            int tint = DrawPercent("Холодный оттенок", preset.CoolTint, editable);
+            if (editable && (darkness != preset.Darkness || desaturation != preset.Desaturation || tint != preset.CoolTint))
+            {
+                var current = _presets.Local;
+                _editPresets(current.EditActive(new ShadowPreset(current.Active.Name, darkness, desaturation, tint)));
+            }
+            GUILayout.EndVertical();
+        }
+
+        private int DrawPercent(string label, int value, bool editable)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, _labelStyle);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(value + " %", _sectionStyle);
+            GUILayout.EndHorizontal();
+            if (editable)
+                value = Mathf.RoundToInt(GUILayout.HorizontalSlider(value, 0f, 100f));
+            GUILayout.Space(5f);
+            return value;
+        }
+
+        private void DrawNameEditor()
+        {
+            GUILayout.BeginHorizontal();
+            GUI.SetNextControlName("FoVPresetName");
+            bool enter = Event.current.type == EventType.KeyDown &&
+                (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter);
+            bool escape = Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Escape;
+            _nameDraft = GUILayout.TextField(_nameDraft, ShadowPreset.MaxNameLength, _nameFieldStyle, GUILayout.MinWidth(82f));
+            if (_focusName && Event.current.type == EventType.Repaint)
+            {
+                GUI.FocusControl("FoVPresetName");
+                _focusName = false;
+            }
+            string name = _nameDraft.Trim();
+            bool valid = ShadowPreset.IsValidName(name);
+            if ((enter || escape) && Event.current.type != EventType.Used) Event.current.Use();
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && valid;
+            bool save = GUILayout.Button("Сохранить", _buttonStyle, GUILayout.ExpandWidth(false)) || (valid && enter);
+            GUI.enabled = enabled;
+            bool cancel = GUILayout.Button("Отмена", _buttonStyle, GUILayout.ExpandWidth(false)) || escape;
+            if (save)
+            {
+                var library = _presets.Local;
+                var p = library.Active;
+                _editPresets(library.EditActive(new ShadowPreset(name, p.Darkness, p.Desaturation, p.CoolTint)));
+            }
+            if (save || cancel)
+            {
+                GUI.FocusControl(null);
+                _renaming = false;
+                _suppressHotkeysUntilFrame = Time.frameCount + 1;
+            }
+            GUILayout.EndHorizontal();
         }
 
         private void DrawMainCard()
@@ -291,7 +437,7 @@ namespace TSDynamicFoV.UI
         private void DrawQualityCard()
         {
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Края, геометрия и производительность", _sectionStyle);
+            GUILayout.Label("Локальная графика", _sectionStyle);
 
             GUILayout.Label("Фильтр теней", _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
@@ -306,7 +452,7 @@ namespace TSDynamicFoV.UI
                 DrawPcssQuality();
 
             GUILayout.Space(2f);
-            GUILayout.Label("Разрешение карты теней (Cubemap):", _mutedStyle);
+            GUILayout.Label("Разрешение карты теней", _mutedStyle);
             CubemapResolutionOption currentRes = _settings.CubemapResolution.Value;
             GUILayout.BeginHorizontal();
             DrawResolutionButton("256", CubemapResolutionOption.Res256, currentRes);
@@ -383,7 +529,7 @@ namespace TSDynamicFoV.UI
 
             _bgTex = MakeSolidTexture(new Color(0.08f, 0.10f, 0.13f, 0.95f));
             _cardTex = MakeSolidTexture(new Color(0.13f, 0.16f, 0.21f, 0.92f));
-            _accentTex = MakeSolidTexture(new Color(0.22f, 0.45f, 0.72f, 1.0f));
+            _accentTex = MakeSolidTexture(new Color(0.16f, 0.37f, 0.53f, 1.0f));
             _btnTex = MakeSolidTexture(new Color(0.19f, 0.23f, 0.29f, 1.0f));
             _btnHoverTex = MakeSolidTexture(new Color(0.26f, 0.31f, 0.39f, 1.0f));
 
@@ -396,41 +542,42 @@ namespace TSDynamicFoV.UI
 
             _headerStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 14,
+                fontSize = 19,
                 fontStyle = FontStyle.Bold
             };
             _headerStyle.normal.textColor = new Color(0.92f, 0.95f, 0.99f);
 
             _sectionStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 12,
+                fontSize = 14,
                 fontStyle = FontStyle.Bold
             };
             _sectionStyle.normal.textColor = new Color(0.76f, 0.87f, 0.98f);
 
             _cardStyle = new GUIStyle(GUI.skin.box)
             {
-                padding = new RectOffset(8, 8, 6, 8)
+                padding = new RectOffset(12, 12, 10, 12)
             };
             _cardStyle.normal.background = _cardTex;
 
             _labelStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
+                fontSize = 13,
                 wordWrap = true
             };
             _labelStyle.normal.textColor = new Color(0.90f, 0.92f, 0.95f);
 
             _mutedStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 11,
+                fontSize = 13,
                 wordWrap = true
             };
             _mutedStyle.normal.textColor = new Color(0.68f, 0.74f, 0.82f);
 
             _buttonStyle = new GUIStyle(GUI.skin.button)
             {
-                fontSize = 11,
+                fontSize = 13,
+                richText = false,
                 padding = new RectOffset(6, 6, 4, 4)
             };
             _buttonStyle.normal.background = _btnTex;
@@ -447,6 +594,13 @@ namespace TSDynamicFoV.UI
             _activeButtonStyle.hover.background = _accentTex;
             _activeButtonStyle.normal.textColor = Color.white;
 
+            _nameFieldStyle = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = 14,
+                richText = false,
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(6, 6, 4, 4)
+            };
             _stylesInitialized = true;
         }
 

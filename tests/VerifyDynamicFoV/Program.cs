@@ -42,6 +42,7 @@ namespace VerifyDynamicFoV
             TestMovementCapture();
             TestHotkeyRebindHelper();
             TestLoginFormatter();
+            PresetChecks.Run(Assert);
             TestBuiltAssemblyEmbeddedBundle(args);
 
             Console.WriteLine($"ALL VERIFICATION CHECKS PASSED! ({_checks} assertions)");

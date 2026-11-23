@@ -5,6 +5,8 @@ using BepInEx.Logging;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
 using TSDynamicFoV.Rendering;
+using TSDynamicFoV.Net;
+using TSDynamicFoV.Presets;
 using TSDynamicFoV.TaleSpire;
 using TSDynamicFoV.UI;
 using UnityEngine;
@@ -16,12 +18,16 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
 
         private FoVSettings _settings;
+        private PresetStore _presetStore;
+        private PresetSession _presets;
+        private PresetPhotonSync _presetSync;
+        private float _savePresetsAt = -1f;
         private FoVShaderLoader _shaderLoader;
         private CubemapCaptureService _captureService;
         private ScreenSpaceFoVRenderer _renderer;
@@ -41,12 +47,15 @@ namespace TSDynamicFoV
 
             InjectionFlagHelper.Initialize(this, Logger);
             _settings = new FoVSettings(Config);
+            _presetStore = new PresetStore(Config);
+            _presets = new PresetSession(_presetStore.Load());
+            _presetSync = new PresetPhotonSync(_presets, Logger);
 
             _shaderLoader = new FoVShaderLoader();
             RoofCapturePatch.Initialize(Logger);
             _captureService = new CubemapCaptureService();
             _renderer = new ScreenSpaceFoVRenderer();
-            _settingsWindow = new FoVSettingsWindow(_settings, InvalidateCapture);
+            _settingsWindow = new FoVSettingsWindow(_settings, _presets, EditPresets, InvalidateCapture);
 
             if (_shaderLoader.Load(Logger))
                 _shaderReady = _renderer.Initialize(_shaderLoader.FoVShader);
@@ -60,6 +69,9 @@ namespace TSDynamicFoV
 
         private void Update()
         {
+            float now = Time.unscaledTime;
+            _presetSync.Tick(now);
+            if (_savePresetsAt >= 0 && now >= _savePresetsAt) SavePresets();
             HandleHotkeys();
 
             if (!_shaderReady)
@@ -132,8 +144,29 @@ namespace TSDynamicFoV
                 _captureService.PackedPosRange,
                 _captureService.PackedParams,
                 _settings,
+                _presets.Current.Active,
                 boardSyncCounter,
                 _captureService.PackedSourceIds);
+        }
+
+        private void EditPresets(PresetLibrary library)
+        {
+            if (_presets.Edit(library))
+                _savePresetsAt = Time.unscaledTime + 0.4f;
+        }
+
+        private void SavePresets()
+        {
+            try
+            {
+                _presetStore.Save(_presets.Local);
+                _savePresetsAt = -1f;
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
+            {
+                Logger.LogWarning("Could not save FoV presets: " + ex.Message);
+                _savePresetsAt = Time.unscaledTime + 10f;
+            }
         }
 
         private void OnGUI()
@@ -160,6 +193,7 @@ namespace TSDynamicFoV
 
         private void OnCurrentBoardChanged()
         {
+            _presetSync?.Dispose();
             RoofCapturePatch.Clear();
             TaleSpireVisionBridge.ClearCaches();
             _captureService?.ResetBoardCache();
@@ -239,6 +273,8 @@ namespace TSDynamicFoV
                 _subscribedBoardPresentation = null;
             }
 
+            _presetSync?.Dispose();
+            if (_savePresetsAt >= 0) SavePresets();
             _settingsWindow?.Dispose();
             _renderer?.Dispose();
             _captureService?.Dispose();

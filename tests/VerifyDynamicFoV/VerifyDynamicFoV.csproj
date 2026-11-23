@@ -7,6 +7,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\Presets\ShadowPresets.cs" Link="ShadowPresets.cs" />
+    <Compile Include="..\..\src\Net\PresetPacket.cs" Link="PresetPacket.cs" />
+    <Compile Include="..\..\src\Net\PresetSession.cs" Link="PresetSession.cs" />
     <Compile Include="..\..\src\Core\FoVLogic.cs" Link="FoVLogic.cs" />
   </ItemGroup>
 

@@ -1,0 +1,105 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using TSDynamicFoV.Net;
+using TSDynamicFoV.Presets;
+
+namespace VerifyDynamicFoV
+{
+    internal static class PresetChecks
+    {
+        public static void Run(Action<bool, string> check)
+        {
+            var board = Guid.NewGuid();
+            var local = PresetLibrary.Defaults();
+            var master = new PresetSession(local);
+            var player = new PresetSession(local.Select(1));
+            var late = new PresetSession(local);
+            master.SetRoom(board, 7, 7);
+            player.SetRoom(board, 12, 7);
+
+            byte[] first = null, latest = null, request = null;
+            int writes = 0;
+            bool Publish(int target, byte[] data)
+            {
+                check(target == 0, "GM publishes to the room");
+                writes++;
+                first ??= data;
+                latest = data;
+                player.Receive(7, data);
+                return true;
+            }
+            master.Tick(0, Publish);
+            check(player.HasRemote && player.Current.Selected == 2 && player.Local.Selected == 1, "Initial GM state overlays private library");
+            check(!player.Edit(local), "Follower cannot publish local edits");
+            var named = new ShadowPreset("Подземный рынок", 32, 14, 5);
+            master.Edit(master.Local.Select(0).EditActive(named));
+            master.Edit(master.Local.EditActive(new ShadowPreset(named.Name, 37, 16, 0)));
+            master.Tick(0.01f, Publish);
+            check(writes == 1, "Coalesces close slider events");
+            master.Tick(0.2f, Publish);
+            var result = player.Current.Active;
+            check(writes == 2 && result.Name == named.Name && result.Darkness == 37 && result.Desaturation == 16 && result.CoolTint == 0,
+                "Latest name, selection and all percentages applied");
+            check(player.Current[1].Name == "Город" && player.Current[2].Darkness == local[2].Darkness, "Slots remain independent");
+            player.Receive(7, first);
+            check(player.Current.Active.Darkness == 37, "Stale update cannot roll back sliders");
+            byte[] fake = PresetPacket.Encode(board, 99, local);
+            player.Receive(12, fake);
+            player.Receive(9, fake);
+            master.Receive(12, fake);
+            check(player.Current.Active.Darkness == 37 && master.Current.Active.Darkness == 37, "Player-authored snapshots ignored");
+
+            late.SetRoom(board, 15, 7);
+            check(late.Edit(local.Select(0)), "Local presets still work before a modded GM replies");
+            late.Tick(1, (target, data) => { check(target == 7, "Queries the board GM"); request = data; return true; });
+            check(request != null && !late.HasRemote, "Late client requests snapshot");
+            int repeats = 0;
+            late.Tick(2, (target, data) => { repeats++; return true; });
+            late.Tick(3.1f, (target, data) => { repeats++; master.Receive(15, data); return true; });
+            check(repeats == 1, "Unanswered join request retried after interval");
+            master.Tick(3.1f, (target, data) => false);
+            master.Tick(3.4f, (target, data) => { late.Receive(7, data); return true; });
+            check(late.HasRemote && late.Current.Active.Name == named.Name, "Failed publish retried and late join applied");
+            late.Tick(8, (target, data) => throw new Exception("Unexpected idle network traffic"));
+            master.Tick(8, (target, data) => throw new Exception("Unexpected idle publish"));
+
+            player.SetRoom(board, 12, 15);
+            player.Receive(7, latest);
+            check(!player.HasRemote && player.Current.Selected == 1, "Re-election rejects previous GM and preserves local data");
+            player.Receive(15, PresetPacket.Encode(board, 1, local.Select(0)));
+            check(player.HasRemote && player.Current.Selected == 0, "New GM can start at revision one");
+            var nextBoard = Guid.NewGuid();
+            player.SetRoom(nextBoard, 12, 15);
+            player.Receive(15, fake);
+            check(!player.HasRemote, "Delayed message for another board rejected");
+            player.SetRoom(Guid.Empty, 0, 0);
+            check(!player.Following && player.Edit(player.Local.Select(2)), "Offline selection restored and editable");
+
+            var longName = new string('Я', ShadowPreset.MaxNameLength - 2) + "🌙";
+            var longSlot = new ShadowPreset(longName, 0, 100, 1);
+            var library = new PresetLibrary(1, longSlot, longSlot, longSlot);
+            byte[] zipped = PresetPacket.Encode(board, 2, library);
+            check(zipped[6] == 1 && first[6] == 0, "Both compressed and raw payload paths");
+            check(PresetPacket.TryRead(zipped, board, true, out var revision, out var decoded) && revision == 2 &&
+                decoded[2].Name == longName && decoded.Active.Desaturation == 100, "Compressed Unicode roundtrip");
+            check(!PresetPacket.TryRead(null, board, true, out _, out _), "Null payload");
+            check(!PresetPacket.TryRead(new byte[PresetPacket.MaxBytes + 1], board, true, out _, out _), "Oversized payload");
+            for (int i = 0; i < first.Length; ++i)
+                check(!PresetPacket.TryRead(first.AsSpan(0, i).ToArray(), board, true, out _, out _), "Truncated snapshot " + i);
+            foreach (int index in new[] { 0, 4, 5, 6, 7, 27, 28, first.Length - 1 })
+            {
+                byte[] bad = (byte[])first.Clone();
+                bad[index] = index == 7 ? (byte)(bad[index] ^ 1) : (byte)255;
+                check(!PresetPacket.TryRead(bad, board, true, out _, out _), "Invalid packet field " + index);
+            }
+            using var bomb = new MemoryStream();
+            bomb.Write(zipped, 0, 27);
+            using (var deflate = new DeflateStream(bomb, CompressionLevel.Optimal, true))
+                deflate.Write(new byte[4096], 0, 4096);
+            check(!PresetPacket.TryRead(bomb.ToArray(), board, true, out _, out _), "Inflated size bounded");
+            check(!ShadowPreset.IsValidName(" ") && !ShadowPreset.IsValidName("a\nb") && !ShadowPreset.IsValidName("a\uD800") &&
+                !ShadowPreset.IsValidName(new string('x', 29)), "Invalid names rejected");
+        }
+    }
+}

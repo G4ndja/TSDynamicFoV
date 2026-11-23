@@ -39,6 +39,8 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 _FoVSourceParams[MAX_FOV_SOURCES];
 
             float _FoVEnabledWeight;
+            // Percentages from the active local or GM preset (darkness, saturation loss, cool tint).
+            float4 _FoVShadowStyle;
 
             float _FoVDepthBias;
             float _FoVSlopeBias;
@@ -377,7 +379,13 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 Shade(float4 sceneColor, float combinedVis)
             {
                 float shadowFactor = (1.0 - saturate(combinedVis)) * saturate(_FoVEnabledWeight);
-                return float4(sceneColor.rgb * (1.0 - shadowFactor), sceneColor.a);
+                float brightness = 1.0 - _FoVShadowStyle.x;
+                if (brightness <= 0.0)
+                    return float4(sceneColor.rgb * (1.0 - shadowFactor), sceneColor.a);
+                float luma = dot(sceneColor.rgb, float3(0.2126, 0.7152, 0.0722));
+                float3 shade = lerp(sceneColor.rgb, luma.xxx, _FoVShadowStyle.y);
+                shade *= lerp(float3(1, 1, 1), float3(0.70, 0.90, 1.12), _FoVShadowStyle.z);
+                return float4(lerp(sceneColor.rgb, shade * brightness, shadowFactor), sceneColor.a);
             }
 
             float4 frag(v2f i) : SV_Target
