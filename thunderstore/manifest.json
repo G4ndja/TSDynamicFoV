@@ -1,6 +1,6 @@
 {
   "name": "TSDynamicFoV",
-  "version_number": "0.2.3",
+  "version_number": "0.2.4",
   "website_url": "",
   "description": "Динамическое поле зрения (Foundry VTT style) для TaleSpire: мягкие 3D-тени от стен, дверей и укрытий в реальном времени через depth-cubemap и screen-space пост-процесс.",
   "dependencies": [

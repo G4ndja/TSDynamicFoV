@@ -20,7 +20,7 @@ namespace TSDynamicFoV.Rendering
         private readonly Vector4[] _sourcePositions = new Vector4[FoVLogic.MaxSupportedSources];
         private readonly Vector4[] _sourceParams = new Vector4[FoVLogic.MaxSupportedSources];
         private RenderTexture _texture;
-        private RenderTexture _cubeArray;
+        private RenderTexture _depthCube;
         private Vector2Int _size;
         private Vector3 _filterSettings;
         private int _boardCounter;
@@ -60,10 +60,10 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
-        public void ObserveSources(RenderTexture cubeArray, int boardCounter, int count, string[] ids,
+        public void ObserveSources(RenderTexture depthCube, int boardCounter, int count, string[] ids,
             Vector4[] positions, Vector4[] parameters, Vector3 filterSettings)
         {
-            bool changed = _cubeArray != cubeArray || _boardCounter != boardCounter ||
+            bool changed = _depthCube != depthCube || _boardCounter != boardCounter ||
                 _sourceCount != count || _filterSettings != filterSettings;
             float maxMotionSq = 0f;
             for (int idx = 0; idx < count; ++idx)
@@ -79,7 +79,7 @@ namespace TSDynamicFoV.Rendering
                 _sourceParams[idx] = parameters[idx];
             }
             _sourceMotion = Mathf.Sqrt(maxMotionSq);
-            _cubeArray = cubeArray;
+            _depthCube = depthCube;
             _boardCounter = boardCounter;
             _sourceCount = count;
             _filterSettings = filterSettings;
@@ -140,7 +140,7 @@ namespace TSDynamicFoV.Rendering
         public void Dispose()
         {
             Invalidate();
-            _cubeArray = null;
+            _depthCube = null;
             _sourceCount = 0;
             _size = Vector2Int.zero;
             if (_texture != null)

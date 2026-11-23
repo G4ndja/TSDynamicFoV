@@ -20,10 +20,19 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 _MainTex_TexelSize;
 
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            #if defined(FOV_SINGLE_CUBE)
+            UNITY_DECLARE_TEXCUBE(_FoVCube);
+            #define SAMPLE_FOV_CUBE(dir, slice) UNITY_SAMPLE_TEXCUBE_LOD(_FoVCube, dir, 0).r
+            #define GATHER_FOV_CUBE(dir, slice) _FoVCube.Gather(sampler_FoVCube, dir)
+            #else
             UNITY_DECLARE_TEXCUBEARRAY(_FoVCubeArray);
+            #define SAMPLE_FOV_CUBE(dir, slice) UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(dir, slice), 0).r
+            #define GATHER_FOV_CUBE(dir, slice) _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice))
+            #endif
 
             float4x4 _FoVInvProj;
             float4x4 _FoVCamToWorld;
+            float4x4 _FoVViewProj;
 
             int _FoVSourceCount;
             float4 _FoVSourcePosRange[MAX_FOV_SOURCES];
@@ -77,7 +86,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
             float SampleVisibility(float3 dir, float slice, float2 comparison)
             {
-                float depthSq = UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(dir, slice), 0).r;
+                float depthSq = SAMPLE_FOV_CUBE(dir, slice);
                 return EvaluateVisibility(depthSq.xxxx, comparison).x;
             }
 
@@ -114,7 +123,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #if defined(SHADER_API_D3D11)
             float4 GatherVisibility(float3 dir, float slice, float2 comparison)
             {
-                return EvaluateVisibility(_FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice)), comparison);
+                return EvaluateVisibility(GATHER_FOV_CUBE(dir, slice), comparison);
             }
             #endif
 
@@ -251,7 +260,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             }
 
             #if defined(FOV_PCSS)
-            float3 ReceiverTangent(float2 uv, float rawDepth, float2 step, float3 worldPos)
+            float ReceiverDepthGradient(float2 uv, float rawDepth, float2 step)
             {
                 // Device depth is linear across a triangle in screen space. Fit over
                 // a wider span to avoid amplifying depth quantization at grazing angles.
@@ -279,23 +288,26 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float direction = useMinus ? -1.0 : 1.0;
                 float offset = useWideSpan ? span : 1.0;
                 float neighborDepth = useWideSpan ? (useMinus ? farMinus : farPlus) : (useMinus ? nearMinus : nearPlus);
-                float3 tangent = 0.0;
-                [branch]
                 if (useCenteredSpan)
-                    tangent = WorldPosition(plus, farPlus) - WorldPosition(minus, farMinus);
-                else
-                    tangent = direction * (WorldPosition(uv + step * (offset * direction), neighborDepth) - worldPos);
-                return tangent;
+                    return (farPlus - farMinus) * (0.5 / span);
+                return direction * (neighborDepth - rawDepth) / offset;
             }
             #endif
 
-            float3 ReceiverNormal(float3 worldPos, float2 uv, float rawDepth)
+            float3 ReceiverNormal(float2 uv, float rawDepth)
             {
                 #if defined(FOV_PCSS)
                 float2 texel = rcp(_MainTex_TexelSize.zw);
-                float3 horizontal = ReceiverTangent(uv, rawDepth, float2(texel.x, 0.0), worldPos);
-                float3 vertical = ReceiverTangent(uv, rawDepth, float2(0.0, texel.y), worldPos);
-                float3 surface = cross(horizontal, vertical);
+                float2 gradient = float2(ReceiverDepthGradient(uv, rawDepth, float2(texel.x, 0.0)),
+                                         ReceiverDepthGradient(uv, rawDepth, float2(0.0, texel.y))) / texel;
+                #if defined(UNITY_REVERSED_Z)
+                gradient = -gradient;
+                rawDepth = 1.0 - rawDepth;
+                #endif
+                // Device depth is affine on a projected triangle. Transform
+                // the clip-space plane instead of reconstructing its neighbors.
+                float planeOffset = dot(gradient, uv * 2.0 - 1.0) - (rawDepth * 2.0 - 1.0);
+                float3 surface = mul(float4(-gradient, 1.0, planeOffset), _FoVViewProj).xyz;
                 return surface * rsqrt(max(dot(surface, surface), 1e-24));
                 #else
                 return 0.0;
@@ -368,11 +380,14 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 Shade(float4 sceneColor, float combinedVis)
             {
                 float shadowFactor = (1.0 - saturate(combinedVis)) * saturate(_FoVEnabledWeight);
+                float brightness = saturate(1.0 - _FoVShadowDarkness);
+                [branch]
+                if (brightness == 0.0)
+                    return float4(sceneColor.rgb * (1.0 - shadowFactor), sceneColor.a);
                 float3 compressed = sceneColor.rgb / (1.0 + max(sceneColor.rgb, 0.0) * 0.5);
                 float luma = dot(compressed, float3(0.2126, 0.7152, 0.0722));
                 float3 desat = lerp(compressed, luma.xxx, saturate(_FoVDesaturation));
                 float3 tinted = lerp(desat, desat * _FoVShadowTint.rgb * 2.0, saturate(_FoVShadowTint.a));
-                float brightness = saturate(1.0 - _FoVShadowDarkness);
                 float3 shadowed = tinted * brightness;
 
                 return float4(lerp(sceneColor.rgb, shadowed, shadowFactor), sceneColor.a);
@@ -384,7 +399,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(depth) || _FoVEnabledWeight <= 0.0001 || _FoVSourceCount <= 0)
                     return sceneColor;
                 float3 world = WorldPosition(i.uvDepth, depth);
-                return Shade(sceneColor, Visibility(world, ReceiverNormal(world, i.uvDepth, depth)));
+                return Shade(sceneColor, Visibility(world, ReceiverNormal(i.uvDepth, depth)));
             }
 
             float2 fragMask(v2f i) : SV_Target
@@ -400,7 +415,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(depth))
                     return float2(1.0, 0.0);
                 float3 world = WorldPosition(depthUv, depth);
-                return float2(Visibility(world, ReceiverNormal(world, depthUv, depth)), EyeDepth(depth));
+                return float2(Visibility(world, ReceiverNormal(depthUv, depth)), EyeDepth(depth));
             }
 
             float ResolveHalf(v2f i, float rawDepth, float depth, float slope, float3 world)
@@ -428,7 +443,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 [branch]
                 if (confidence < 1.0)
                 {
-                    float3 normal = ReceiverNormal(world, i.uvDepth, rawDepth);
+                    float3 normal = ReceiverNormal(i.uvDepth, rawDepth);
                     filtered = lerp(Visibility(world, normal), filtered, confidence);
                 }
                 return filtered;
@@ -495,7 +510,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (_FoVMaskSize.x > 0.0)
                     visibility = ResolveHalf(i, raw, depth, slope, world);
                 else
-                    visibility = Visibility(world, ReceiverNormal(world, i.uvDepth, raw));
+                    visibility = Visibility(world, ReceiverNormal(i.uvDepth, raw));
                 return float2(AccumulateHistory(visibility, world), depth);
             }
 
@@ -511,6 +526,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma fragment frag
             #pragma target 4.5
             #pragma multi_compile_local __ FOV_PCSS
+            #pragma multi_compile_local __ FOV_SINGLE_CUBE
             ENDCG
         }
         Pass
@@ -520,6 +536,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma fragment fragMask
             #pragma target 4.5
             #pragma multi_compile_local __ FOV_PCSS
+            #pragma multi_compile_local __ FOV_SINGLE_CUBE
             ENDCG
         }
         Pass
@@ -529,6 +546,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma fragment fragResolve
             #pragma target 4.5
             #pragma multi_compile_local __ FOV_PCSS
+            #pragma multi_compile_local __ FOV_SINGLE_CUBE
             ENDCG
         }
         Pass
@@ -538,6 +556,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #pragma fragment fragHistory
             #pragma target 4.5
             #pragma multi_compile_local __ FOV_PCSS
+            #pragma multi_compile_local __ FOV_SINGLE_CUBE
             ENDCG
         }
         Pass

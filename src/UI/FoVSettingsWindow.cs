@@ -18,6 +18,8 @@ namespace TSDynamicFoV.UI
         public int ActiveSourceCount;
         public bool UsesVisionLimit;
         public string ActiveSourceNames = "—";
+        public int CaptureResolution;
+        public string CaptureResolutionNote = string.Empty;
         public double LastCaptureMs;
         public int TotalCaptures;
         public int PendingDirtyCount;
@@ -435,6 +437,8 @@ namespace TSDynamicFoV.UI
             DrawResolutionButton("256", CubemapResolutionOption.Res256, currentRes);
             DrawResolutionButton("512", CubemapResolutionOption.Res512, currentRes);
             DrawResolutionButton("1024", CubemapResolutionOption.Res1024, currentRes);
+            DrawResolutionButton("2048", CubemapResolutionOption.Res2048, currentRes);
+            DrawResolutionButton("4096", CubemapResolutionOption.Res4096, currentRes);
             GUILayout.EndHorizontal();
 
             GUILayout.Label("Обновление при движении", _mutedStyle);
@@ -465,6 +469,10 @@ namespace TSDynamicFoV.UI
                 GUILayout.Label($"Пост-процесс активен: {(_snapshot.RendererAttached ? "Да" : "Нет")} (вес {_snapshot.CurrentWeight:0.00})", _mutedStyle);
                 GUILayout.Label($"Источников: {_snapshot.ActiveSourceCount} ({_snapshot.ActiveSourceNames})", _mutedStyle);
                 GUILayout.Label($"Захват cubemap: {_snapshot.LastCaptureMs:0.00} мс | Всего: {_snapshot.TotalCaptures} | В очереди: {_snapshot.PendingDirtyCount}", _mutedStyle);
+                if (_snapshot.CaptureResolution > 0)
+                    GUILayout.Label($"Фактическое разрешение: {_snapshot.CaptureResolution}", _mutedStyle);
+                if (!string.IsNullOrEmpty(_snapshot.CaptureResolutionNote))
+                    GUILayout.Label(_snapshot.CaptureResolutionNote, _mutedStyle);
                 GUILayout.Label($"Упрощённых моделей крыш: {RoofCapturePatch.ProxyCount}", _mutedStyle);
                 GUILayout.Label($"SyncCounter доски: {_snapshot.BoardSyncCounter}", _mutedStyle);
                 if (!string.IsNullOrEmpty(_snapshot.LastCaptureError))

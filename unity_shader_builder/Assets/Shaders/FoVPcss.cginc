@@ -1,10 +1,3 @@
-// Tent filters at three radii share the same contiguous cubemap samples. Integer
-// radii have a constant 2D weight sum (radius^4), even between texel centers.
-float4 PcssTent(float4 x, float4 y, float radius)
-{
-    return max(0.0, radius - abs(x)) * max(0.0, radius - abs(y));
-}
-
 // A tap across a face boundary must use the actual texel direction on the next face.
 float3 PcssSeamTap(float3 ray, float slice, float3 planeNormal)
 {
@@ -14,7 +7,7 @@ float3 PcssSeamTap(float3 ray, float slice, float3 planeNormal)
     float2 cell = clamp(floor((uv * 0.5 + 0.5) * _FoVCubeSize), 0.0, _FoVCubeSize - 1.0);
     float2 snapped = (cell + 0.5) * (2.0 / _FoVCubeSize) - 1.0;
     ray = n + u * snapped.x + v * snapped.y;
-    return float3(UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(ray, slice), 0).r,
+    return float3(SAMPLE_FOV_CUBE(ray, slice),
                   dot(planeNormal, normalize(ray)), normalize(ray).y);
 }
 
@@ -53,6 +46,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     // A plane through the eye cannot reliably distinguish itself from a foreground wall.
     float planeConfidence = grazing * smoothstep(0.035, 0.055, planeHeight);
     float2 first = floor(texel) - (wideRadius - 1.0);
+    float2 originOffset = first - texel;
     float3 coverage = 0.0;
     float3 rejectedCoverage = 0.0;
     float depthSum = 0.0;
@@ -63,25 +57,29 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     [loop]
     for (int row = 0; row < (int)wideRadius; ++row)
     {
+        // The tent weights are separable. Reuse the vertical weights
+        // across the row and keep the original contiguous sample support.
+        float2 y = float2(0, 1) + originOffset.y + 2.0 * row;
+        float2 wyNear = max(0.0, 1.0 - abs(y));
+        float2 wyMid = max(0.0, 3.0 - abs(y));
+        float2 wyWide = max(0.0, wideRadius - abs(y));
+        float2 sy = (first.y + 2.0 * row + float2(0.5, 1.5)) * stepSize - 1.0;
         [loop]
         for (int col = 0; col < (int)wideRadius; ++col)
         {
             float2 cell = first + 2.0 * float2(col, row);
-            float4 x = cell.x + float4(0, 1, 0, 1);
-            float4 y = cell.y + float4(0, 0, 1, 1);
-            float4 sx = (x + 0.5) * stepSize - 1.0;
-            float4 sy = (y + 0.5) * stepSize - 1.0;
+            float2 sx = (cell.x + float2(0.5, 1.5)) * stepSize - 1.0;
             float4 raw, cosine, vertical;
             #if defined(SHADER_API_D3D11)
             if (all(cell >= 0.0) && all(cell + 1.0 < _FoVCubeSize))
             {
-                float3 center = n + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.z) * 0.5);
-                raw = _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(center, slice)).wzxy;
+                float3 center = n + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.y) * 0.5);
+                raw = GATHER_FOV_CUBE(center, slice).wzxy;
                 if (all(raw >= farSq))
                     continue;
-                float4 invLen = rsqrt(1.0 + sx * sx + sy * sy);
-                cosine = (localNormal.z + localNormal.x * sx + localNormal.y * sy) * invLen;
-                vertical = (n.y + u.y * sx + v.y * sy) * invLen;
+                float4 invLen = rsqrt(1.0 + (sx * sx).xyxy + (sy * sy).xxyy);
+                cosine = (localNormal.z + (localNormal.x * sx).xyxy + (localNormal.y * sy).xxyy) * invLen;
+                vertical = (n.y + (u.y * sx).xyxy + (v.y * sy).xxyy) * invLen;
             }
             else
             #endif
@@ -89,7 +87,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
                 [unroll]
                 for (int j = 0; j < 4; ++j)
                 {
-                    float3 tap = PcssSeamTap(n + u * sx[j] + v * sy[j], slice, receiverNormal);
+                    float3 tap = PcssSeamTap(n + u * sx[j & 1] + v * sy[j >> 1], slice, receiverNormal);
                     raw[j] = tap.x;
                     cosine[j] = tap.y;
                     vertical[j] = tap.z;
@@ -107,11 +105,13 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
                 float4 distant = smoothstep(0.75 * correctionLimit, correctionLimit, gap);
                 mask = radialMask * max(onPlane, distant);
             }
-            x -= texel.x;
-            y -= texel.y;
-            float4 nearWeight = PcssTent(x, y, 1.0);
-            float4 midWeight = PcssTent(x, y, 3.0);
-            float4 wideWeight = PcssTent(x, y, wideRadius);
+            float2 dx = abs(float2(0, 1) + originOffset.x + 2.0 * col);
+            float2 wxNear = max(0.0, 1.0 - dx);
+            float2 wxMid = max(0.0, 3.0 - dx);
+            float2 wxWide = max(0.0, wideRadius - dx);
+            float4 nearWeight = wxNear.xyxy * wyNear.xxyy;
+            float4 midWeight = wxMid.xyxy * wyMid.xxyy;
+            float4 wideWeight = wxWide.xyxy * wyWide.xxyy;
             float4 rejected = 0.0;
             if (floorWeight < 1.0 && planeConfidence > 0.0)
             {

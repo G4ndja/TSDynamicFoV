@@ -15,9 +15,11 @@ namespace TSDynamicFoV.Rendering
         private static readonly int MaskId = Shader.PropertyToID("_FoVMask");
         private static readonly int MaskPhaseId = Shader.PropertyToID("_FoVMaskPhase");
         private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
+        private static readonly int CubeId = Shader.PropertyToID("_FoVCube");
         private static readonly int CubeArrayId = Shader.PropertyToID("_FoVCubeArray");
         private static readonly int InvProjId = Shader.PropertyToID("_FoVInvProj");
         private static readonly int CamToWorldId = Shader.PropertyToID("_FoVCamToWorld");
+        private static readonly int ViewProjId = Shader.PropertyToID("_FoVViewProj");
         private static readonly int SourceCountId = Shader.PropertyToID("_FoVSourceCount");
         private static readonly int SourcePosRangeId = Shader.PropertyToID("_FoVSourcePosRange");
         private static readonly int SourceParamsId = Shader.PropertyToID("_FoVSourceParams");
@@ -41,6 +43,7 @@ namespace TSDynamicFoV.Rendering
         private bool _lastCameraHdr;
         private bool _subscribedCameraEvents;
         private bool _pcssEnabled;
+        private bool _singleCubeEnabled;
         private Vector2Int _maskSize;
 
         internal static bool SupportsHalfResolution { get; } = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
@@ -55,6 +58,7 @@ namespace TSDynamicFoV.Rendering
                 return false;
 
             _pcssEnabled = false;
+            _singleCubeEnabled = false;
             _material = new Material(fovShader)
             {
                 hideFlags = HideFlags.HideAndDontSave
@@ -75,7 +79,7 @@ namespace TSDynamicFoV.Rendering
             Camera camera,
             bool shouldRender,
             float effectiveWeight,
-            RenderTexture cubeArray,
+            RenderTexture depthCube,
             int sourceCount,
             Vector4[] posRange,
             Vector4[] sourceParams,
@@ -87,7 +91,7 @@ namespace TSDynamicFoV.Rendering
                 camera == null ||
                 _material == null ||
                 _cmdBuffer == null ||
-                cubeArray == null ||
+                depthCube == null ||
                 sourceCount <= 0 ||
                 effectiveWeight <= 0.0001f ||
                 settings == null)
@@ -111,14 +115,23 @@ namespace TSDynamicFoV.Rendering
 
             if (_history.Active)
             {
-                _history.ObserveSources(cubeArray, boardCounter, sourceCount, sourceIds, posRange, sourceParams,
+                _history.ObserveSources(depthCube, boardCounter, sourceCount, sourceIds, posRange, sourceParams,
                     new Vector3(settings.PcssSourceRadius.Value, settings.ClampedDepthBias, settings.ClampedSlopeBias));
             }
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
 
-            _material.SetTexture(CubeArrayId, cubeArray);
+            bool singleCube = depthCube.dimension == TextureDimension.Cube;
+            if (_singleCubeEnabled != singleCube)
+            {
+                if (singleCube)
+                    _material.EnableKeyword("FOV_SINGLE_CUBE");
+                else
+                    _material.DisableKeyword("FOV_SINGLE_CUBE");
+                _singleCubeEnabled = singleCube;
+            }
+            _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
             _material.SetInt(SourceCountId, sourceCount);
             _material.SetVectorArray(SourcePosRangeId, posRange);
             _material.SetVectorArray(SourceParamsId, sourceParams);
@@ -130,7 +143,7 @@ namespace TSDynamicFoV.Rendering
             _material.SetFloat(SlopeBiasId, settings.ClampedSlopeBias);
             _material.SetFloat(EdgeSoftnessId, settings.ClampedEdgeSoftness);
             _material.SetFloat(PcfRadiusId, settings.ClampedPcfRadius);
-            _material.SetFloat(CubeSizeId, cubeArray.width);
+            _material.SetFloat(CubeSizeId, depthCube.width);
             if (_pcssEnabled != usePcss)
             {
                 if (usePcss)
@@ -205,8 +218,11 @@ namespace TSDynamicFoV.Rendering
         {
             if (_cmdAttached && cam == _attachedCamera && _material != null)
             {
-                _material.SetMatrix(InvProjId, cam.projectionMatrix.inverse);
+                var projection = cam.projectionMatrix;
+                _material.SetMatrix(InvProjId, projection.inverse);
                 _material.SetMatrix(CamToWorldId, cam.cameraToWorldMatrix);
+                if (_pcssEnabled)
+                    _material.SetMatrix(ViewProjId, projection * cam.worldToCameraMatrix);
                 if (_history.Active)
                     _history.BeginFrame(cam, _material, _maskSize.x > 0);
             }

@@ -409,6 +409,7 @@ public static class VerifyPcssRendering
     {
         effect.SetMatrix("_FoVInvProj", camera.projectionMatrix.inverse);
         effect.SetMatrix("_FoVCamToWorld", camera.cameraToWorldMatrix);
+        effect.SetMatrix("_FoVViewProj", camera.projectionMatrix * camera.worldToCameraMatrix);
         camera.Render();
         var previous = RenderTexture.active;
         RenderTexture.active = camera.targetTexture;

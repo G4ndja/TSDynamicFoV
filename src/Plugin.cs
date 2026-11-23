@@ -16,7 +16,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "0.2.3";
+        public const string PluginVersion = "0.2.4";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -126,7 +126,7 @@ namespace TSDynamicFoV
                 mainCam,
                 shouldRender,
                 _currentWeight,
-                _captureService.CubeArray,
+                _captureService.DepthCube,
                 _captureService.ValidSourceCount,
                 _captureService.PackedPosRange,
                 _captureService.PackedParams,
@@ -228,6 +228,8 @@ namespace TSDynamicFoV
             _diagnostics.CurrentWeight = _currentWeight;
             _diagnostics.ActiveSourceCount = boardReady ? _activeSources.Count : 0;
             _diagnostics.UsesVisionLimit = boardReady && _activeSources.Exists(source => source.UsingVisionLimitRange);
+            _diagnostics.CaptureResolution = _captureService?.CaptureResolution ?? 0;
+            _diagnostics.CaptureResolutionNote = _captureService?.ResolutionNote ?? string.Empty;
             _diagnostics.LastCaptureMs = _captureService != null ? _captureService.LastCaptureMs : 0d;
             _diagnostics.TotalCaptures = _captureService != null ? _captureService.TotalCaptures : 0;
             _diagnostics.PendingDirtyCount = _captureService != null ? _captureService.PendingDirtyCount : 0;

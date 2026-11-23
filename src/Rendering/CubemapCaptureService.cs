@@ -12,7 +12,7 @@ using UnityEngine.Rendering;
 namespace TSDynamicFoV.Rendering
 {
     /// <summary>
-    /// Captures TaleSpire's native occluders into a floating-point CubeArray
+    /// Captures TaleSpire's native occluders into a floating-point cubemap
     /// strictly during Update() using BoardPresentation.CullAndRenderOccludersToCubemap.
     /// </summary>
     public sealed class CubemapCaptureService : IDisposable
@@ -54,13 +54,18 @@ namespace TSDynamicFoV.Rendering
         private RenderTexture _scratchCubemap;
         private RenderTexture _cubeArray;
         private int _currentResolution;
+        private int _requestedResolution;
+        private int _requestedCapacity;
+        private double _nextAllocationAttempt;
         private int _slotCapacity;
         private int _frameCounter;
         private DragUpdateMode _lastDragMode;
         private bool _resourcesInitialized;
 
         public bool SimplifyRoofs { get; set; }
-        public RenderTexture CubeArray => _cubeArray;
+        public RenderTexture DepthCube => _cubeArray != null ? _cubeArray : _scratchCubemap;
+        public int CaptureResolution => _currentResolution;
+        public string ResolutionNote { get; private set; } = string.Empty;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedParams { get; } = new Vector4[MaxSlots];
         public string[] PackedSourceIds { get; } = new string[MaxSlots];
@@ -341,8 +346,11 @@ namespace TSDynamicFoV.Rendering
                     _standardOccluderMaterial,
                     OccluderLayerId);
 
-                for (int face = 0; face < 6; face++)
-                    Graphics.CopyTexture(_scratchCubemap, face, 0, _cubeArray, slotIdx * 6 + face, 0);
+                if (_cubeArray != null)
+                {
+                    for (int face = 0; face < 6; face++)
+                        Graphics.CopyTexture(_scratchCubemap, face, 0, _cubeArray, slotIdx * 6 + face, 0);
+                }
 
                 SlotState slot = _slots[slotIdx];
                 slot.CreatureId = source.Id;
@@ -357,6 +365,8 @@ namespace TSDynamicFoV.Rendering
             }
             catch (Exception ex)
             {
+                if (_cubeArray == null)
+                    _slots[slotIdx].IsValid = false;
                 LastError = ex.Message;
                 logger?.LogWarning($"FoV cubemap capture failed for '{source.Name}': {ex.Message}");
                 return false;
@@ -424,20 +434,51 @@ namespace TSDynamicFoV.Rendering
                 logger?.LogInfo("Initialized TSDynamicFoV occluder capture camera and materials.");
             }
 
-            if (_currentResolution != resolution || _scratchCubemap == null || _cubeArray == null ||
-                !_scratchCubemap.IsCreated() || !_cubeArray.IsCreated() || sourceCount > _slotCapacity)
-            {
-                int capacity = _currentResolution == resolution ? Math.Max(_slotCapacity, sourceCount) : sourceCount;
-                return RebuildRenderTextures(resolution, capacity);
-            }
+            int capacity = sourceCount == 1 || resolution != _requestedResolution
+                ? sourceCount : Math.Max(_slotCapacity, sourceCount);
+            bool sameRequest = resolution == _requestedResolution && capacity == _requestedCapacity;
+            if (sameRequest && _scratchCubemap != null && _scratchCubemap.IsCreated() &&
+                (capacity == 1 || (_cubeArray != null && _cubeArray.IsCreated())))
+                return true;
 
-            return true;
+            double now = Time.unscaledTimeAsDouble;
+            if (sameRequest && now < _nextAllocationAttempt)
+                return false;
+
+            _requestedResolution = resolution;
+            _requestedCapacity = capacity;
+            _nextAllocationAttempt = now + 1.0;
+            ReleaseRenderTextures();
+            ResetBoardCache();
+            int maxSize = SystemInfo.maxCubemapSize;
+            for (int candidate = resolution; candidate >= 256; candidate /= 2)
+            {
+                if (candidate > maxSize)
+                    continue;
+                try
+                {
+                    if (TryCreateRenderTextures(candidate, capacity))
+                    {
+                        ResolutionNote = candidate < resolution
+                            ? $"Запрошено {resolution}, доступно {candidate} (источников: {capacity})"
+                            : string.Empty;
+                        LastError = string.Empty;
+                        return true;
+                    }
+                }
+                catch (UnityException ex)
+                {
+                    logger?.LogWarning($"Could not allocate FoV cubemap {candidate}: {ex.Message}");
+                }
+                ReleaseRenderTextures();
+            }
+            LastError = $"Не удалось выделить cubemap {resolution} для {capacity} источников";
+            ResolutionNote = string.Empty;
+            return false;
         }
 
-        private bool RebuildRenderTextures(int resolution, int capacity)
+        private bool TryCreateRenderTextures(int resolution, int capacity)
         {
-            ReleaseRenderTextures();
-
             // Both native occluder materials write squared radial depth in red.
             var format = SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, FormatUsage.Render) &&
                          SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, FormatUsage.Sample)
@@ -454,40 +495,44 @@ namespace TSDynamicFoV.Rendering
                 bindTextureMS = false,
                 antiAliasing = 1
             };
-            var arrayDesc = new RenderTextureDescriptor(resolution, resolution)
-            {
-                graphicsFormat = format,
-                depthBufferBits = 0,
-                dimension = TextureDimension.CubeArray,
-                volumeDepth = capacity * 6,
-                msaaSamples = 1,
-                sRGB = false,
-                useMipMap = false,
-                autoGenerateMips = false,
-                useDynamicScale = false
-            };
-
-            _cubeArray = new RenderTexture(arrayDesc)
-            {
-                name = "TSDynamicFoV_CubeArray",
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Clamp
-            };
-            if (!_scratchCubemap.Create() || !_cubeArray.Create())
-            {
-                LastError = $"Не удалось выделить cubemap {resolution} для {capacity} источников";
-                ReleaseRenderTextures();
+            if (!_scratchCubemap.Create())
                 return false;
+
+            // The camera cubemap already contains the entire cache with one
+            // source. Keep an array only when several captures must coexist.
+            if (capacity > 1)
+            {
+                var arrayDesc = new RenderTextureDescriptor(resolution, resolution)
+                {
+                    graphicsFormat = format,
+                    depthBufferBits = 0,
+                    dimension = TextureDimension.CubeArray,
+                    volumeDepth = capacity * 6,
+                    msaaSamples = 1,
+                    sRGB = false,
+                    useMipMap = false,
+                    autoGenerateMips = false,
+                    useDynamicScale = false
+                };
+                _cubeArray = new RenderTexture(arrayDesc)
+                {
+                    name = "TSDynamicFoV_CubeArray",
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                if (!_cubeArray.Create())
+                    return false;
             }
 
             _currentResolution = resolution;
             _slotCapacity = capacity;
-            ResetBoardCache();
             return true;
         }
 
         private void ReleaseRenderTextures()
         {
+            _currentResolution = 0;
+            _slotCapacity = 0;
             if (_scratchCubemap != null)
             {
                 _scratchCubemap.Release();

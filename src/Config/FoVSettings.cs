@@ -46,7 +46,9 @@ namespace TSDynamicFoV.Config
     {
         Res256 = 256,
         Res512 = 512,
-        Res1024 = 1024
+        Res1024 = 1024,
+        Res2048 = 2048,
+        Res4096 = 4096
     }
 
     /// <summary>
@@ -239,7 +241,7 @@ namespace TSDynamicFoV.Config
                 "Производительность",
                 "CubemapResolution",
                 CubemapResolutionOption.Res1024,
-                "Разрешение каждой грани depth-cubemap (256, 512, 1024).");
+                "Разрешение каждой грани depth-cubemap (256, 512, 1024, 2048, 4096).");
 
             MaxCapturesPerFrame = config.Bind(
                 "Производительность",
@@ -302,6 +304,8 @@ namespace TSDynamicFoV.Config
             {
                 CubemapResolutionOption.Res256 => 256,
                 CubemapResolutionOption.Res1024 => 1024,
+                CubemapResolutionOption.Res2048 => 2048,
+                CubemapResolutionOption.Res4096 => 4096,
                 _ => 512
             };
         }
