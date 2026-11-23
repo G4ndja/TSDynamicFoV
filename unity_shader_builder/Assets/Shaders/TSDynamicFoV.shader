@@ -11,13 +11,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
         ZWrite Off
         ZTest Always
 
-        Pass
-        {
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma target 4.5
-            #pragma multi_compile_local __ FOV_PCSS
+        CGINCLUDE
             #include "UnityCG.cginc"
 
             #define MAX_FOV_SOURCES 12
@@ -194,50 +188,69 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             #include "FoVPcss.cginc"
             #endif
 
-            fixed4 frag(v2f i) : SV_Target
+            sampler2D _FoVMask;
+            float4 _FoVMaskSize; // width, height, inverse width, inverse height
+
+            bool IsSky(float depth)
             {
-                fixed4 sceneColor = tex2D(_MainTex, i.uv);
+                if (unity_OrthoParams.w < 0.5)
+                    return Linear01Depth(depth) >= 0.999;
+                #if defined(UNITY_REVERSED_Z)
+                return depth <= 0.0001;
+                #else
+                return depth >= 0.9999;
+                #endif
+            }
 
-                if (_FoVEnabledWeight <= 0.0001 || _FoVSourceCount <= 0)
-                    return sceneColor;
+            float EyeDepth(float rawDepth)
+            {
+                if (unity_OrthoParams.w < 0.5)
+                    return LinearEyeDepth(rawDepth);
+                #if defined(UNITY_REVERSED_Z)
+                rawDepth = 1.0 - rawDepth;
+                #endif
+                return lerp(_ProjectionParams.y, _ProjectionParams.z, rawDepth);
+            }
 
-                float rawDepth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
-
+            float3 WorldPosition(float2 uv, float rawDepth)
+            {
                 float3 viewPos;
                 if (unity_OrthoParams.w > 0.5)
                 {
                     #if defined(UNITY_REVERSED_Z)
-                    if (rawDepth <= 0.0001)
-                        return sceneColor;
                     float z01 = 1.0 - rawDepth;
                     #else
-                    if (rawDepth >= 0.9999)
-                        return sceneColor;
                     float z01 = rawDepth;
                     #endif
 
-                    float4 clipPos = float4(i.uvDepth * 2.0 - 1.0, z01 * 2.0 - 1.0, 1.0);
+                    float4 clipPos = float4(uv * 2.0 - 1.0, z01 * 2.0 - 1.0, 1.0);
                     float4 viewH = mul(_FoVInvProj, clipPos);
                     viewPos = viewH.xyz / viewH.w;
                 }
                 else
                 {
-                    if (Linear01Depth(rawDepth) >= 0.999)
-                        return sceneColor;
-
-                    float4 clipPos = float4(i.uvDepth * 2.0 - 1.0, 1.0, 1.0);
+                    float4 clipPos = float4(uv * 2.0 - 1.0, 1.0, 1.0);
                     float4 viewRayH = mul(_FoVInvProj, clipPos);
                     float3 viewRayFar = viewRayH.xyz / viewRayH.w;
                     float eyeDepth = LinearEyeDepth(rawDepth);
                     viewPos = viewRayFar * (eyeDepth / max(1e-5, -viewRayFar.z));
                 }
 
-                float3 worldPos = mul(_FoVCamToWorld, float4(viewPos, 1.0)).xyz;
+                return mul(_FoVCamToWorld, float4(viewPos, 1.0)).xyz;
+            }
 
+            float3 ReceiverNormal(float3 worldPos)
+            {
                 #if defined(FOV_PCSS)
                 float3 surface = cross(ddx(worldPos), ddy(worldPos));
-                float3 receiverNormal = surface * rsqrt(max(dot(surface, surface), 1e-24));
+                return surface * rsqrt(max(dot(surface, surface), 1e-24));
+                #else
+                return 0.0;
                 #endif
+            }
+
+            float Visibility(float3 worldPos, float3 receiverNormal)
+            {
                 float combinedVis = 0.0;
 
                 [loop]
@@ -296,6 +309,11 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         break;
                 }
 
+                return saturate(combinedVis);
+            }
+
+            float4 Shade(float4 sceneColor, float combinedVis)
+            {
                 float shadowFactor = (1.0 - saturate(combinedVis)) * saturate(_FoVEnabledWeight);
                 float3 compressed = sceneColor.rgb / (1.0 + max(sceneColor.rgb, 0.0) * 0.5);
                 float luma = dot(compressed, float3(0.2126, 0.7152, 0.0722));
@@ -306,6 +324,86 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
                 return float4(lerp(sceneColor.rgb, shadowed, shadowFactor), sceneColor.a);
             }
+            float4 frag(v2f i) : SV_Target
+            {
+                float4 sceneColor = tex2D(_MainTex, i.uv);
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                float3 world = WorldPosition(i.uvDepth, depth);
+                float3 normal = ReceiverNormal(world);
+                if (IsSky(depth) || _FoVEnabledWeight <= 0.0001 || _FoVSourceCount <= 0)
+                    return sceneColor;
+                return Shade(sceneColor, Visibility(world, normal));
+            }
+
+            float2 fragMask(v2f i) : SV_Target
+            {
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                float3 world = WorldPosition(i.uvDepth, depth);
+                float3 normal = ReceiverNormal(world);
+                if (IsSky(depth))
+                    return float2(1.0, 0.0);
+                return float2(Visibility(world, normal), EyeDepth(depth));
+            }
+
+            float4 fragResolve(v2f i) : SV_Target
+            {
+                float4 sceneColor = tex2D(_MainTex, i.uv);
+                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                float3 world = WorldPosition(i.uvDepth, raw);
+                float3 normal = ReceiverNormal(world);
+                float depth = EyeDepth(raw);
+                float slope = abs(ddx(depth)) + abs(ddy(depth));
+                if (IsSky(raw))
+                    return sceneColor;
+
+                float2 pos = i.uv * _FoVMaskSize.xy - 0.5;
+                float2 baseUv = (floor(pos) + 0.5) * _FoVMaskSize.zw;
+                float2 step = _FoVMaskSize.zw;
+                float2 a = tex2Dlod(_FoVMask, float4(baseUv, 0, 0)).rg;
+                float2 b = tex2Dlod(_FoVMask, float4(baseUv + float2(step.x, 0), 0, 0)).rg;
+                float2 c = tex2Dlod(_FoVMask, float4(baseUv + float2(0, step.y), 0, 0)).rg;
+                float2 d = tex2Dlod(_FoVMask, float4(baseUv + step, 0, 0)).rg;
+                float2 f = frac(pos);
+                float4 weights = float4(1.0-f.x, f.x, 1.0-f.x, f.x) *
+                                 float4(1.0-f.y, 1.0-f.y, f.y, f.y);
+                float4 depths = float4(a.y, b.y, c.y, d.y);
+                float tolerance = 0.012 + depth * 0.001 + min(0.10, 2.0 * slope);
+                weights *= saturate(1.0 - abs(depths - depth) / tolerance) * float4(depths > 0.0);
+                float total = dot(weights, 1.0);
+                float lo = min(min(a.x, b.x), min(c.x, d.x));
+                float hi = max(max(a.x, b.x), max(c.x, d.x));
+                // Thin foreground geometry and sharp contact silhouettes retain full resolution.
+                [branch]
+                if (total < 0.20 || hi - lo > 0.70)
+                    return Shade(sceneColor, Visibility(world, normal));
+                return Shade(sceneColor, dot(weights, float4(a.x, b.x, c.x, d.x)) / total);
+            }
+        ENDCG
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+            #pragma multi_compile_local __ FOV_PCSS
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragMask
+            #pragma target 4.5
+            #pragma multi_compile_local __ FOV_PCSS
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragResolve
+            #pragma target 4.5
+            #pragma multi_compile_local __ FOV_PCSS
             ENDCG
         }
     }

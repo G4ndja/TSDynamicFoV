@@ -1,106 +1,125 @@
-// Bounded PCSS for a point of view with a finite source radius. All samples in the
-// search window are reused for filtering. Each group covers two by two cube texels.
-float4 ReceiverDepthAtTaps(float4 planeDotRay, float4 rayLength, float planeHeight, float distance)
+// Tent filters at three radii share the same contiguous cubemap samples. Integer
+// radii have a constant 2D weight sum (radius^4), even between texel centers.
+float4 PcssTent(float4 x, float4 y, float radius)
 {
-    float4 hit = planeHeight * rayLength * sign(planeDotRay) / max(abs(planeDotRay), 1e-7);
-    // A ray parallel to the receiver, or pointing away from it, uses the center depth.
-    return lerp(distance.xxxx, min(distance, hit), float4(hit > 0.0));
+    return max(0.0, radius - abs(x)) * max(0.0, radius - abs(y));
 }
 
-float2 PcssPointTap(float3 ray, float slice, float3 receiverNormal, float planeHeight, float distance)
+// A tap across a face boundary must use the actual texel direction on the next face.
+float3 PcssSeamTap(float3 ray, float slice, float3 planeNormal)
 {
-    // An off-face lookup lands on the neighboring face's grid. Use that texel's
-    // actual center for the plane intersection, including at a cube corner.
     float2 uv;
     float3 n, u, v;
     GetCubeFaceFrame(ray, uv, n, u, v);
     float2 cell = clamp(floor((uv * 0.5 + 0.5) * _FoVCubeSize), 0.0, _FoVCubeSize - 1.0);
     float2 snapped = (cell + 0.5) * (2.0 / _FoVCubeSize) - 1.0;
     ray = n + u * snapped.x + v * snapped.y;
-    float radialDepth = ReceiverDepthAtTaps(dot(receiverNormal, ray), length(ray), planeHeight, distance).x;
-    float raw = UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(ray, slice), 0).r;
-    return float2(raw, radialDepth);
-}
-
-float4 PcssWeights(float4 x, float4 y, float radius)
-{
-    return max(0.0, radius - abs(x)) * max(0.0, radius - abs(y));
+    return float3(UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(ray, slice), 0).r,
+                  dot(planeNormal, normalize(ray)), normalize(ray).y);
 }
 
 float PcssVisibility(float3 delta, float distance, float slice, float3 receiverNormal)
 {
-    float2 facePos;
-    float3 faceNormal, u, v;
-    GetCubeFaceFrame(delta, facePos, faceNormal, u, v);
-    float2 texel = (facePos * 0.5 + 0.5) * _FoVCubeSize - 0.5;
-    float2 start = floor(texel) - 2.0;
+    float2 uv;
+    float3 n, u, v;
+    GetCubeFaceFrame(delta, uv, n, u, v);
+    float2 texel = (uv * 0.5 + 0.5) * _FoVCubeSize - 0.5;
     float stepSize = 2.0 / _FoVCubeSize;
-    float planeHeight = dot(receiverNormal, delta);
-    float3 localNormal = float3(dot(receiverNormal, u), dot(receiverNormal, v), dot(receiverNormal, faceNormal));
+    float major = max(abs(delta.x), max(abs(delta.y), abs(delta.z)));
     float bias = _FoVDepthBias + min(distance * _FoVSlopeBias, distance / _FoVCubeSize);
+    float pixelWidth = major * stepSize;
+    float feather = clamp(pixelWidth * 0.5, 0.005, 0.05);
 
-    float4 masks[9];
-    float blockerWeight = 0.0;
-    float blockerDepth = 0.0;
-    float receiverGap = 0.0;
+    float planeHeight = dot(receiverNormal, delta);
+    receiverNormal *= planeHeight < 0.0 ? -1.0 : 1.0;
+    planeHeight = abs(planeHeight);
+    float3 localNormal = float3(dot(receiverNormal, u), dot(receiverNormal, v), dot(receiverNormal, n));
+    float ground = smoothstep(0.65, 0.92, abs(receiverNormal.y));
+    // Tile relief is a height in the board, not a distance along a grazing ray.
+    float levelGround = smoothstep(0.97, 0.998, abs(receiverNormal.y)) * saturate(-delta.y / 0.25);
+    float relief = ground * min(0.045, 0.012 + 0.07 * _FoVDepthBias);
+    // Extrapolation across a nearly edge-on triangle must not expose a real
+    // foreground wall. A well-defined floor plane can use a larger correction.
+    float correctionLimit = max(2.0 * pixelWidth, distance *
+        lerp(0.08, 0.55, ground * smoothstep(0.05, 0.35, planeHeight)));
 
-    [unroll]
-    for (int k = 0; k < 9; ++k)
+    float wideRadius = ceil(lerp(3.0, 6.0, saturate((_FoVPcssSourceRadius - 0.10) / 0.40)));
+    float2 first = floor(texel) - (wideRadius - 1.0);
+    float3 coverage = 0.0;
+    float depthSum = 0.0;
+    float radialLimit = max(0.0, distance - bias);
+    float farSq = radialLimit * radialLimit;
+    float solidDepth = max(0.0, radialLimit - correctionLimit - feather);
+    float solidSq = solidDepth * solidDepth;
+    [loop]
+    for (int row = 0; row < (int)wideRadius; ++row)
     {
-        // Row-major order within each quad: upper left, upper right, lower left, lower right.
-        float2 cell = start + 2.0 * float2(k % 3, k / 3);
-        float4 x = cell.x + float4(0, 1, 0, 1);
-        float4 y = cell.y + float4(0, 0, 1, 1);
-        float4 sx = (x + 0.5) * stepSize - 1.0;
-        float4 sy = (y + 0.5) * stepSize - 1.0;
-        float4 raw;
-        float4 expected;
-        #if defined(SHADER_API_D3D11)
-        if (all(cell >= 0.0) && all(cell + 1.0 < _FoVCubeSize))
+        [loop]
+        for (int col = 0; col < (int)wideRadius; ++col)
         {
-            float3 center = faceNormal + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.z) * 0.5);
-            raw = _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(center, slice)).wzxy;
-            expected = ReceiverDepthAtTaps(localNormal.z + localNormal.x * sx + localNormal.y * sy,
-                                           sqrt(1.0 + sx * sx + sy * sy), planeHeight, distance);
-        }
-        else
-        #endif
-        {
-            [unroll]
-            for (int j = 0; j < 4; ++j)
+            float2 cell = first + 2.0 * float2(col, row);
+            float4 x = cell.x + float4(0, 1, 0, 1);
+            float4 y = cell.y + float4(0, 0, 1, 1);
+            float4 sx = (x + 0.5) * stepSize - 1.0;
+            float4 sy = (y + 0.5) * stepSize - 1.0;
+            float4 raw, cosine, vertical;
+            #if defined(SHADER_API_D3D11)
+            if (all(cell >= 0.0) && all(cell + 1.0 < _FoVCubeSize))
             {
-                float2 tap = PcssPointTap(faceNormal + u * sx[j] + v * sy[j], slice, receiverNormal, planeHeight, distance);
-                raw[j] = tap.x;
-                expected[j] = tap.y;
+                float3 center = n + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.z) * 0.5);
+                raw = _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(center, slice)).wzxy;
+                if (all(raw >= farSq))
+                    continue;
+                float4 invLen = rsqrt(1.0 + sx * sx + sy * sy);
+                cosine = (localNormal.z + localNormal.x * sx + localNormal.y * sy) * invLen;
+                vertical = (n.y + u.y * sx + v.y * sy) * invLen;
             }
+            else
+            #endif
+            {
+                [unroll]
+                for (int j = 0; j < 4; ++j)
+                {
+                    float3 tap = PcssSeamTap(n + u * sx[j] + v * sy[j], slice, receiverNormal);
+                    raw[j] = tap.x;
+                    cosine[j] = tap.y;
+                    vertical[j] = tap.z;
+                }
+            }
+
+            float4 depth = sqrt(max(0.0, raw));
+            float4 mask = 1.0;
+            if (any(raw > solidSq))
+            {
+                float4 gap = radialLimit - depth;
+                float4 planeGap = planeHeight - (depth + bias) * cosine - relief;
+                float4 onPlane = smoothstep(0.0, max(0.002, feather * abs(cosine)), planeGap);
+                // Near-horizontal triangles can tilt in opposite directions inside one tile.
+                // Within the relief allowance, the local horizontal plane provides a second bound.
+                float4 heightAboveFloor = (depth + bias) * vertical - delta.y;
+                float4 aboveFloor = smoothstep(relief, relief + 0.01, heightAboveFloor);
+                onPlane = min(onPlane, lerp(1.0, aboveFloor, levelGround));
+                float4 distant = smoothstep(0.75 * correctionLimit, correctionLimit, gap);
+                mask = smoothstep(0.0, feather, gap) * max(onPlane, distant);
+            }
+            x -= texel.x;
+            y -= texel.y;
+            float4 wide = PcssTent(x, y, wideRadius) * mask;
+            coverage.x += dot(PcssTent(x, y, 1.0), mask);
+            coverage.y += dot(PcssTent(x, y, 3.0), mask);
+            coverage.z += dot(wide, 1.0);
+            depthSum += dot(wide, depth);
         }
-
-        float4 depth = sqrt(max(0.0, raw));
-        float4 blocked = float4(depth + bias < expected);
-        masks[k] = blocked;
-        float4 w = PcssWeights(x - texel.x, y - texel.y, 3.0) * blocked;
-        blockerWeight += dot(w, 1.0);
-        blockerDepth += dot(w, depth);
-        receiverGap += dot(w, expected - depth);
     }
-
-    if (blockerWeight <= 0.0)
+    if (coverage.z <= 0.0)
         return 1.0;
 
-    // The ratio of weighted sums equals the ratio of mean gap to mean blocker
-    // distance. Project this world-space penumbra onto the selected cube face.
-    float major = max(abs(delta.x), max(abs(delta.y), abs(delta.z)));
-    float width = _FoVPcssSourceRadius * receiverGap / max(blockerDepth, 1e-5 * blockerWeight);
-    float radius = min(3.0, 1.0 + width * (0.5 * _FoVCubeSize) / max(major, 1e-5));
-    float sum = 0.0;
-    float weight = 0.0;
-    [unroll]
-    for (int i = 0; i < 9; ++i)
-    {
-        float2 offset = start - texel + 2.0 * float2(i % 3, i / 3);
-        float4 w = PcssWeights(offset.x + float4(0, 1, 0, 1), offset.y + float4(0, 0, 1, 1), radius);
-        sum += dot(w, masks[i]);
-        weight += dot(w, 1.0);
-    }
-    return saturate(1.0 - sum / weight);
+    float gapRatio = max(0.0, radialLimit * coverage.z / max(1e-6, depthSum) - 1.0);
+    float radius = 1.0 + _FoVPcssSourceRadius * gapRatio / max(pixelWidth, 1e-5);
+    float wideNorm = wideRadius * wideRadius;
+    float mid = coverage.y / 81.0;
+    float occlusion = lerp(coverage.x, mid, saturate((radius - 1.0) * 0.5));
+    occlusion = lerp(occlusion, coverage.z / (wideNorm * wideNorm),
+                     saturate((radius - 3.0) / max(1.0, wideRadius - 3.0)));
+    return saturate(1.0 - occlusion);
 }

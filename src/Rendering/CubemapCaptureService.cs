@@ -12,7 +12,7 @@ using UnityEngine.Rendering;
 namespace TSDynamicFoV.Rendering
 {
     /// <summary>
-    /// Captures TaleSpire's native occluders into a 12-slot R32G32_SFloat CubeArray
+    /// Captures TaleSpire's native occluders into a floating-point CubeArray
     /// strictly during Update() using BoardPresentation.CullAndRenderOccludersToCubemap.
     /// </summary>
     public sealed class CubemapCaptureService : IDisposable
@@ -433,7 +433,11 @@ namespace TSDynamicFoV.Rendering
         {
             ReleaseRenderTextures();
 
-            _scratchCubemap = new RenderTexture(resolution, resolution, 24, GraphicsFormat.R32G32_SFloat, 0)
+            // Both native occluder materials write squared radial depth in red.
+            var format = SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, FormatUsage.Render) &&
+                         SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, FormatUsage.Sample)
+                ? GraphicsFormat.R32_SFloat : GraphicsFormat.R32G32_SFloat;
+            _scratchCubemap = new RenderTexture(resolution, resolution, 24, format, 0)
             {
                 name = "TSDynamicFoV_ScratchCube",
                 dimension = TextureDimension.Cube,
@@ -447,7 +451,7 @@ namespace TSDynamicFoV.Rendering
             };
             var arrayDesc = new RenderTextureDescriptor(resolution, resolution)
             {
-                graphicsFormat = GraphicsFormat.R32G32_SFloat,
+                graphicsFormat = format,
                 depthBufferBits = 0,
                 dimension = TextureDimension.CubeArray,
                 volumeDepth = capacity * 6,

@@ -12,6 +12,8 @@ namespace TSDynamicFoV.Rendering
     public sealed class ScreenSpaceFoVRenderer : IDisposable
     {
         private static readonly int TempColorId = Shader.PropertyToID("_TSDynamicFoVTempColor");
+        private static readonly int MaskId = Shader.PropertyToID("_FoVMask");
+        private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
         private static readonly int CubeArrayId = Shader.PropertyToID("_FoVCubeArray");
         private static readonly int InvProjId = Shader.PropertyToID("_FoVInvProj");
         private static readonly int CamToWorldId = Shader.PropertyToID("_FoVCamToWorld");
@@ -37,6 +39,8 @@ namespace TSDynamicFoV.Rendering
         private bool _lastCameraHdr;
         private bool _subscribedPreRender;
         private bool _pcssEnabled;
+        private bool _supportsMask;
+        private Vector2Int _maskSize;
 
         public bool IsAttached => _cmdAttached && _attachedCamera != null;
 
@@ -48,6 +52,7 @@ namespace TSDynamicFoV.Rendering
                 return false;
 
             _pcssEnabled = false;
+            _supportsMask = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
             _material = new Material(fovShader)
             {
                 hideFlags = HideFlags.HideAndDontSave
@@ -86,8 +91,14 @@ namespace TSDynamicFoV.Rendering
                 return;
             }
 
-            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached)
-                AttachToCamera(camera);
+            var quality = settings.PcfQualityMode.Value;
+            bool usePcss = quality == PcfQuality.Pcss;
+            bool wide = usePcss && settings.PcssSourceRadius.Value > 0.10f && _supportsMask;
+            var maskSize = wide
+                ? new Vector2Int(Math.Max(1, (camera.scaledPixelWidth + 1) / 2), Math.Max(1, (camera.scaledPixelHeight + 1) / 2))
+                : Vector2Int.zero;
+            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached || maskSize != _maskSize)
+                AttachToCamera(camera, maskSize);
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
@@ -105,8 +116,6 @@ namespace TSDynamicFoV.Rendering
             _material.SetFloat(EdgeSoftnessId, settings.ClampedEdgeSoftness);
             _material.SetFloat(PcfRadiusId, settings.ClampedPcfRadius);
             _material.SetFloat(CubeSizeId, cubeArray.width);
-            var quality = settings.PcfQualityMode.Value;
-            bool usePcss = quality == PcfQuality.Pcss;
             if (_pcssEnabled != usePcss)
             {
                 if (usePcss)
@@ -120,7 +129,7 @@ namespace TSDynamicFoV.Rendering
             _material.SetInt(QualityId, (int)quality);
         }
 
-        private void AttachToCamera(Camera camera)
+        private void AttachToCamera(Camera camera, Vector2Int maskSize)
         {
             DetachCommandBuffer();
             if (camera == null || _cmdBuffer == null || _material == null)
@@ -130,7 +139,19 @@ namespace TSDynamicFoV.Rendering
             RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
             _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
             _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
-            _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, 0);
+            _maskSize = maskSize;
+            if (maskSize.x > 0)
+            {
+                _material.SetVector(MaskSizeId, new Vector4(maskSize.x, maskSize.y, 1f / maskSize.x, 1f / maskSize.y));
+                _cmdBuffer.GetTemporaryRT(MaskId, maskSize.x, maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
+                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, 2);
+                _cmdBuffer.ReleaseTemporaryRT(MaskId);
+            }
+            else
+            {
+                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, 0);
+            }
             _cmdBuffer.ReleaseTemporaryRT(TempColorId);
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
