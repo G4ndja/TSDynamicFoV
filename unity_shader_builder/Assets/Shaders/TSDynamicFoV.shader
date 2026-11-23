@@ -39,9 +39,6 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 _FoVSourceParams[MAX_FOV_SOURCES];
 
             float _FoVEnabledWeight;
-            float _FoVShadowDarkness;
-            float _FoVDesaturation;
-            float4 _FoVShadowTint;
 
             float _FoVDepthBias;
             float _FoVSlopeBias;
@@ -380,18 +377,9 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float4 Shade(float4 sceneColor, float combinedVis)
             {
                 float shadowFactor = (1.0 - saturate(combinedVis)) * saturate(_FoVEnabledWeight);
-                float brightness = saturate(1.0 - _FoVShadowDarkness);
-                [branch]
-                if (brightness == 0.0)
-                    return float4(sceneColor.rgb * (1.0 - shadowFactor), sceneColor.a);
-                float3 compressed = sceneColor.rgb / (1.0 + max(sceneColor.rgb, 0.0) * 0.5);
-                float luma = dot(compressed, float3(0.2126, 0.7152, 0.0722));
-                float3 desat = lerp(compressed, luma.xxx, saturate(_FoVDesaturation));
-                float3 tinted = lerp(desat, desat * _FoVShadowTint.rgb * 2.0, saturate(_FoVShadowTint.a));
-                float3 shadowed = tinted * brightness;
-
-                return float4(lerp(sceneColor.rgb, shadowed, shadowFactor), sceneColor.a);
+                return float4(sceneColor.rgb * (1.0 - shadowFactor), sceneColor.a);
             }
+
             float4 frag(v2f i) : SV_Target
             {
                 float4 sceneColor = tex2D(_MainTex, i.uv);

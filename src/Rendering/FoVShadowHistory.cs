@@ -22,7 +22,6 @@ namespace TSDynamicFoV.Rendering
         private RenderTexture _texture;
         private RenderTexture _depthCube;
         private Vector2Int _size;
-        private Vector3 _filterSettings;
         private int _boardCounter;
         private int _sourceCount;
         private float _sourceMotion;
@@ -61,10 +60,10 @@ namespace TSDynamicFoV.Rendering
         }
 
         public void ObserveSources(RenderTexture depthCube, int boardCounter, int count, string[] ids,
-            Vector4[] positions, Vector4[] parameters, Vector3 filterSettings)
+            Vector4[] positions, Vector4[] parameters)
         {
             bool changed = _depthCube != depthCube || _boardCounter != boardCounter ||
-                _sourceCount != count || _filterSettings != filterSettings;
+                _sourceCount != count;
             float maxMotionSq = 0f;
             for (int idx = 0; idx < count; ++idx)
             {
@@ -82,7 +81,6 @@ namespace TSDynamicFoV.Rendering
             _depthCube = depthCube;
             _boardCounter = boardCounter;
             _sourceCount = count;
-            _filterSettings = filterSettings;
             if (changed || _sourceMotion > 0.5f)
                 Invalidate();
         }

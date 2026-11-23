@@ -24,9 +24,6 @@ namespace TSDynamicFoV.Rendering
         private static readonly int SourcePosRangeId = Shader.PropertyToID("_FoVSourcePosRange");
         private static readonly int SourceParamsId = Shader.PropertyToID("_FoVSourceParams");
         private static readonly int EnabledWeightId = Shader.PropertyToID("_FoVEnabledWeight");
-        private static readonly int ShadowDarknessId = Shader.PropertyToID("_FoVShadowDarkness");
-        private static readonly int DesaturationId = Shader.PropertyToID("_FoVDesaturation");
-        private static readonly int ShadowTintId = Shader.PropertyToID("_FoVShadowTint");
         private static readonly int DepthBiasId = Shader.PropertyToID("_FoVDepthBias");
         private static readonly int SlopeBiasId = Shader.PropertyToID("_FoVSlopeBias");
         private static readonly int EdgeSoftnessId = Shader.PropertyToID("_FoVEdgeSoftness");
@@ -47,8 +44,6 @@ namespace TSDynamicFoV.Rendering
         private Vector2Int _maskSize;
 
         internal static bool SupportsHalfResolution { get; } = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
-
-        public bool IsAttached => _cmdAttached && _attachedCamera != null;
 
         public bool Initialize(Shader fovShader)
         {
@@ -104,7 +99,7 @@ namespace TSDynamicFoV.Rendering
             var quality = settings.PcfQualityMode.Value;
             bool usePcss = quality == PcfQuality.Pcss;
             bool useHalfResolution = usePcss && settings.PcssResolution.Value == PcssRenderResolution.Half && SupportsHalfResolution;
-            bool useTemporal = usePcss && settings.PcssTemporalFilter.Value && SupportsHalfResolution;
+            bool useTemporal = usePcss && SupportsHalfResolution;
             var frameSize = new Vector2Int(Math.Max(1, camera.scaledPixelWidth), Math.Max(1, camera.scaledPixelHeight));
             var maskSize = useHalfResolution
                 ? new Vector2Int((frameSize.x + 1) / 2, (frameSize.y + 1) / 2)
@@ -115,8 +110,7 @@ namespace TSDynamicFoV.Rendering
 
             if (_history.Active)
             {
-                _history.ObserveSources(depthCube, boardCounter, sourceCount, sourceIds, posRange, sourceParams,
-                    new Vector3(settings.PcssSourceRadius.Value, settings.ClampedDepthBias, settings.ClampedSlopeBias));
+                _history.ObserveSources(depthCube, boardCounter, sourceCount, sourceIds, posRange, sourceParams);
             }
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
@@ -136,13 +130,10 @@ namespace TSDynamicFoV.Rendering
             _material.SetVectorArray(SourcePosRangeId, posRange);
             _material.SetVectorArray(SourceParamsId, sourceParams);
             _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
-            _material.SetFloat(ShadowDarknessId, settings.ClampedDarkness);
-            _material.SetFloat(DesaturationId, settings.ClampedDesaturation);
-            _material.SetColor(ShadowTintId, settings.GetShadowTint());
-            _material.SetFloat(DepthBiasId, settings.ClampedDepthBias);
-            _material.SetFloat(SlopeBiasId, settings.ClampedSlopeBias);
-            _material.SetFloat(EdgeSoftnessId, settings.ClampedEdgeSoftness);
-            _material.SetFloat(PcfRadiusId, settings.ClampedPcfRadius);
+            _material.SetFloat(DepthBiasId, FoVSettings.DepthBias);
+            _material.SetFloat(SlopeBiasId, FoVSettings.SlopeBias);
+            _material.SetFloat(EdgeSoftnessId, FoVSettings.EdgeSoftness);
+            _material.SetFloat(PcfRadiusId, FoVSettings.PcfRadius);
             _material.SetFloat(CubeSizeId, depthCube.width);
             if (_pcssEnabled != usePcss)
             {
@@ -153,7 +144,7 @@ namespace TSDynamicFoV.Rendering
                 _pcssEnabled = usePcss;
             }
             if (usePcss)
-                _material.SetFloat(PcssRadiusId, settings.PcssSourceRadius.Value);
+                _material.SetFloat(PcssRadiusId, FoVSettings.PcssSourceRadius);
             _material.SetInt(QualityId, (int)quality);
         }
 

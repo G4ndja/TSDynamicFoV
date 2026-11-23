@@ -12,7 +12,6 @@ namespace TSDynamicFoV.Rendering
         private static readonly Dictionary<Mesh, Mesh> Cache = new Dictionary<Mesh, Mesh>();
         private static Harmony _patch;
         public static Camera CaptureCamera;
-        public static int ProxyCount { get; private set; }
 
         public static void Initialize(ManualLogSource log)
         {
@@ -52,7 +51,6 @@ namespace TSDynamicFoV.Rendering
             {
                 proxy = RoofProxyMesh.IsCandidate(source.name) ? RoofProxyMesh.Build(source) : null;
                 Cache.Add(source, proxy);
-                if (proxy != null) ++ProxyCount;
             }
             return proxy != null ? proxy : renderer.OccluderMesh;
         }
@@ -63,7 +61,6 @@ namespace TSDynamicFoV.Rendering
             foreach (var mesh in Cache.Values)
                 if (mesh != null) UnityEngine.Object.Destroy(mesh);
             Cache.Clear();
-            ProxyCount = 0;
         }
 
         public static void Shutdown()

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using BepInEx.Logging;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
@@ -42,7 +41,6 @@ namespace TSDynamicFoV.Rendering
         private readonly List<int> _movingCaptureOrder = new List<int>(MaxSlots);
         private readonly Comparison<int> _compareCapturePriority;
         private readonly float[] _captureRanges = new float[MaxSlots];
-        private readonly Stopwatch _stopwatch = new Stopwatch();
 
         private Camera _captureCamera;
         private GameObject _captureCameraObj;
@@ -53,7 +51,6 @@ namespace TSDynamicFoV.Rendering
 
         private RenderTexture _scratchCubemap;
         private RenderTexture _cubeArray;
-        private int _currentResolution;
         private int _requestedResolution;
         private int _requestedCapacity;
         private double _nextAllocationAttempt;
@@ -62,18 +59,11 @@ namespace TSDynamicFoV.Rendering
         private DragUpdateMode _lastDragMode;
         private bool _resourcesInitialized;
 
-        public bool SimplifyRoofs { get; set; }
         public RenderTexture DepthCube => _cubeArray != null ? _cubeArray : _scratchCubemap;
-        public int CaptureResolution => _currentResolution;
-        public string ResolutionNote { get; private set; } = string.Empty;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedParams { get; } = new Vector4[MaxSlots];
         public string[] PackedSourceIds { get; } = new string[MaxSlots];
         public int ValidSourceCount { get; private set; }
-        public int PendingDirtyCount { get; private set; }
-        public double LastCaptureMs { get; private set; }
-        public int TotalCaptures { get; private set; }
-        public string LastError { get; private set; } = string.Empty;
 
         public CubemapCaptureService()
         {
@@ -99,7 +89,6 @@ namespace TSDynamicFoV.Rendering
             }
 
             ValidSourceCount = 0;
-            PendingDirtyCount = 0;
         }
 
         public void UpdateCaptures(
@@ -116,7 +105,6 @@ namespace TSDynamicFoV.Rendering
         {
             _frameCounter++;
             ValidSourceCount = 0;
-            PendingDirtyCount = 0;
 
             if (activeSources == null || activeSources.Count == 0 || boardPresentation == null)
                 return;
@@ -174,7 +162,6 @@ namespace TSDynamicFoV.Rendering
 
             _dirtyCaptureOrder.Sort(_compareCapturePriority);
             _movingCaptureOrder.Sort(_compareCapturePriority);
-            PendingDirtyCount = _dirtyCaptureOrder.Count + _movingCaptureOrder.Count;
             // Limit movement work to one full cubemap per frame in the throttled modes.
             if (dragMode == DragUpdateMode.Immediate)
                 _dirtyCaptureOrder.AddRange(_movingCaptureOrder);
@@ -183,29 +170,19 @@ namespace TSDynamicFoV.Rendering
             int budget = Math.Max(1, maxCapturesPerFrame);
             int capturesToRun = Math.Min(budget, _dirtyCaptureOrder.Count);
 
-            if (capturesToRun > 0)
+            for (int k = 0; k < capturesToRun; k++)
             {
-                _stopwatch.Restart();
-                for (int k = 0; k < capturesToRun; k++)
+                int srcIdx = _dirtyCaptureOrder[k];
+                int slotIdx = _sourceToSlot[srcIdx];
+                ResolvedVisionSource src = activeSources[srcIdx];
+                SlotState slot = _slots[slotIdx];
+                slot.LastAttemptTime = now;
+                if (useFixedCadence)
                 {
-                    int srcIdx = _dirtyCaptureOrder[k];
-                    int slotIdx = _sourceToSlot[srcIdx];
-                    ResolvedVisionSource src = activeSources[srcIdx];
-                    SlotState slot = _slots[slotIdx];
-                    slot.LastAttemptTime = now;
-                    if (useFixedCadence)
-                    {
-                        slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
-                            slot.NextMovementCaptureTime, now, movementInterval);
-                    }
-                    if (CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger))
-                    {
-                        TotalCaptures++;
-                        PendingDirtyCount--;
-                    }
+                    slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
+                        slot.NextMovementCaptureTime, now, movementInterval);
                 }
-                _stopwatch.Stop();
-                LastCaptureMs = _stopwatch.Elapsed.TotalMilliseconds;
+                CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger);
             }
 
             int packed = 0;
@@ -313,7 +290,7 @@ namespace TSDynamicFoV.Rendering
             return bestSlot;
         }
 
-        private bool CaptureSlot(
+        private void CaptureSlot(
             int slotIdx,
             ResolvedVisionSource source,
             BoardPresentation boardPresentation,
@@ -335,7 +312,7 @@ namespace TSDynamicFoV.Rendering
                 QualitySettings.shadowDistance = 0f;
 
                 var eyePos = new float3(source.EyeX, source.EyeY, source.EyeZ);
-                RoofCapturePatch.CaptureCamera = SimplifyRoofs ? _captureCamera : null;
+                RoofCapturePatch.CaptureCamera = _captureCamera;
                 boardPresentation.CullAndRenderOccludersToCubemap(
                     _captureCamera,
                     eyePos,
@@ -360,16 +337,12 @@ namespace TSDynamicFoV.Rendering
                 slot.IsValid = true;
                 slot.Dirty = false;
                 slot.LastUsedFrame = _frameCounter;
-                LastError = string.Empty;
-                return true;
             }
             catch (Exception ex)
             {
                 if (_cubeArray == null)
                     _slots[slotIdx].IsValid = false;
-                LastError = ex.Message;
                 logger?.LogWarning($"FoV cubemap capture failed for '{source.Name}': {ex.Message}");
-                return false;
             }
             finally
             {
@@ -389,7 +362,6 @@ namespace TSDynamicFoV.Rendering
                 ViewPointManager vpm = ViewPointManager.Instance;
                 if (vpm == null || vpm.StandardOccluderShader == null || vpm.TilePropOccluderShader == null)
                 {
-                    LastError = "ViewPointManager occluder shaders недоступны";
                     return false;
                 }
 
@@ -459,10 +431,8 @@ namespace TSDynamicFoV.Rendering
                 {
                     if (TryCreateRenderTextures(candidate, capacity))
                     {
-                        ResolutionNote = candidate < resolution
-                            ? $"Запрошено {resolution}, доступно {candidate} (источников: {capacity})"
-                            : string.Empty;
-                        LastError = string.Empty;
+                        if (candidate < resolution)
+                            logger?.LogWarning($"FoV cubemap: {candidate} instead of {resolution} for {capacity} sources.");
                         return true;
                     }
                 }
@@ -472,8 +442,8 @@ namespace TSDynamicFoV.Rendering
                 }
                 ReleaseRenderTextures();
             }
-            LastError = $"Не удалось выделить cubemap {resolution} для {capacity} источников";
-            ResolutionNote = string.Empty;
+            if (!sameRequest)
+                logger?.LogWarning($"Could not allocate a FoV cubemap for {capacity} sources at {resolution} or below.");
             return false;
         }
 
@@ -524,14 +494,12 @@ namespace TSDynamicFoV.Rendering
                     return false;
             }
 
-            _currentResolution = resolution;
             _slotCapacity = capacity;
             return true;
         }
 
         private void ReleaseRenderTextures()
         {
-            _currentResolution = 0;
             _slotCapacity = 0;
             if (_scratchCubemap != null)
             {

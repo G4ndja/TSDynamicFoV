@@ -16,11 +16,10 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "0.2.4";
+        public const string PluginVersion = "1.0.0";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
-        private readonly FoVDiagnosticsSnapshot _diagnostics = new FoVDiagnosticsSnapshot();
 
         private FoVSettings _settings;
         private FoVShaderLoader _shaderLoader;
@@ -67,7 +66,7 @@ namespace TSDynamicFoV
             {
                 _currentWeight = 0f;
                 _renderer?.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
-                UpdateDiagnostics(false, false, 0);
+                _settingsWindow.UsesVisionLimit = false;
                 return;
             }
 
@@ -76,7 +75,7 @@ namespace TSDynamicFoV
             {
                 _currentWeight = 0f;
                 _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
-                UpdateDiagnostics(false, false, 0);
+                _settingsWindow.UsesVisionLimit = false;
                 return;
             }
 
@@ -87,7 +86,7 @@ namespace TSDynamicFoV
 
             VisionSourceMode sourceMode = _settings.SourceMode.Value;
             TaleSpireVisionBridge.CollectVisionCandidates(
-                sourceMode, isGmMode, _settings.ClampedEyeHeightOffset, _settingsWindow.IsOpen, _candidates);
+                sourceMode, isGmMode, 0f, _settingsWindow.IsOpen, _candidates);
             FoVLogic.SelectActiveSources(
                 _candidates,
                 sourceMode,
@@ -98,6 +97,9 @@ namespace TSDynamicFoV
                 FoVLogic.MaxSupportedSources,
                 _activeSources);
 
+            _settingsWindow.UsesVisionLimit = _settingsWindow.IsOpen &&
+                _activeSources.Exists(source => source.UsingVisionLimitRange);
+
             bool hasActiveSources = _activeSources.Count > 0;
             bool targetEnabled = _settings.Enabled.Value && hasActiveSources;
             float targetWeight = targetEnabled ? 1f : 0f;
@@ -106,7 +108,6 @@ namespace TSDynamicFoV
             if (targetEnabled)
             {
                 BoardPresentation boardPresentation = TaleSpireVisionBridge.GetBoardPresentation();
-                _captureService.SimplifyRoofs = _settings.SimplifyRoofs.Value;
                 _captureService.UpdateCaptures(
                     _activeSources,
                     boardPresentation,
@@ -133,8 +134,6 @@ namespace TSDynamicFoV
                 _settings,
                 boardSyncCounter,
                 _captureService.PackedSourceIds);
-
-            UpdateDiagnostics(true, isGmMode, boardSyncCounter);
         }
 
         private void OnGUI()
@@ -213,44 +212,6 @@ namespace TSDynamicFoV
                     _subscribedBoardPresentation = null;
                 }
             }
-        }
-
-        private void UpdateDiagnostics(bool boardReady, bool isGmMode, int boardSyncCounter)
-        {
-            if (_settingsWindow == null || !_settingsWindow.IsOpen)
-                return;
-
-            _diagnostics.BoardReady = boardReady;
-            _diagnostics.IsGmMode = isGmMode;
-            _diagnostics.BoardSyncCounter = boardSyncCounter;
-            _diagnostics.ShaderStatus = _shaderLoader != null ? _shaderLoader.StatusMessage : "null";
-            _diagnostics.RendererAttached = _renderer != null && _renderer.IsAttached;
-            _diagnostics.CurrentWeight = _currentWeight;
-            _diagnostics.ActiveSourceCount = boardReady ? _activeSources.Count : 0;
-            _diagnostics.UsesVisionLimit = boardReady && _activeSources.Exists(source => source.UsingVisionLimitRange);
-            _diagnostics.CaptureResolution = _captureService?.CaptureResolution ?? 0;
-            _diagnostics.CaptureResolutionNote = _captureService?.ResolutionNote ?? string.Empty;
-            _diagnostics.LastCaptureMs = _captureService != null ? _captureService.LastCaptureMs : 0d;
-            _diagnostics.TotalCaptures = _captureService != null ? _captureService.TotalCaptures : 0;
-            _diagnostics.PendingDirtyCount = _captureService != null ? _captureService.PendingDirtyCount : 0;
-            _diagnostics.LastCaptureError = _captureService != null ? _captureService.LastError : string.Empty;
-
-            if (_activeSources.Count == 0)
-            {
-                _diagnostics.ActiveSourceNames = "—";
-            }
-            else
-            {
-                int shown = Math.Min(3, _activeSources.Count);
-                var parts = new string[shown];
-                for (int i = 0; i < shown; i++)
-                    parts[i] = _activeSources[i].Name;
-                _diagnostics.ActiveSourceNames = _activeSources.Count > 3
-                    ? string.Join(", ", parts) + $" (+{_activeSources.Count - 3})"
-                    : string.Join(", ", parts);
-            }
-
-            _settingsWindow.UpdateDiagnostics(_diagnostics);
         }
 
         private void OnDestroy()

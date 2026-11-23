@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
 using TSDynamicFoV.Rendering;
@@ -7,27 +6,8 @@ using UnityEngine;
 
 namespace TSDynamicFoV.UI
 {
-    public sealed class FoVDiagnosticsSnapshot
-    {
-        public bool BoardReady;
-        public bool IsGmMode;
-        public int BoardSyncCounter;
-        public string ShaderStatus = string.Empty;
-        public bool RendererAttached;
-        public float CurrentWeight;
-        public int ActiveSourceCount;
-        public bool UsesVisionLimit;
-        public string ActiveSourceNames = "—";
-        public int CaptureResolution;
-        public string CaptureResolutionNote = string.Empty;
-        public double LastCaptureMs;
-        public int TotalCaptures;
-        public int PendingDirtyCount;
-        public string LastCaptureError = string.Empty;
-    }
-
     /// <summary>
-    /// Compact draggable IMGUI configuration and live diagnostics window for TSDynamicFoV.
+    /// Draggable settings window for TSDynamicFoV.
     /// </summary>
     public sealed class FoVSettingsWindow : IDisposable
     {
@@ -43,10 +23,9 @@ namespace TSDynamicFoV.UI
         private readonly FoVSettings _settings;
         private readonly Action _onRecaptureRequested;
 
-        private Rect _windowRect = new Rect(24f, 90f, 355f, 600f);
+        private Rect _windowRect = new Rect(24f, 90f, 355f, 480f);
         private Vector2 _scrollPos;
         private bool _isOpen;
-        private bool _showDiagnostics;
         private bool _stylesInitialized;
         private RebindTarget _rebindingTarget = RebindTarget.None;
         private int _suppressHotkeysUntilFrame = -1;
@@ -66,7 +45,7 @@ namespace TSDynamicFoV.UI
         private GUIStyle _buttonStyle;
         private GUIStyle _activeButtonStyle;
 
-        private FoVDiagnosticsSnapshot _snapshot = new FoVDiagnosticsSnapshot();
+        public bool UsesVisionLimit { get; set; }
 
         public bool IsOpen
         {
@@ -88,12 +67,6 @@ namespace TSDynamicFoV.UI
             _onRecaptureRequested = onRecaptureRequested;
         }
 
-        public void UpdateDiagnostics(FoVDiagnosticsSnapshot snapshot)
-        {
-            if (snapshot != null)
-                _snapshot = snapshot;
-        }
-
         public void Draw()
         {
             if (!_isOpen)
@@ -106,7 +79,7 @@ namespace TSDynamicFoV.UI
             float maxY = Mathf.Max(20f, Screen.height - _windowRect.height - 10f);
             _windowRect.x = Mathf.Clamp(_windowRect.x, 10f, maxX);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
-            _windowRect.height = Mathf.Min(620f, Mathf.Max(340f, Screen.height - 40f));
+            _windowRect.height = Mathf.Min(480f, Mathf.Max(340f, Screen.height - 40f));
 
             _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
         }
@@ -205,11 +178,7 @@ namespace TSDynamicFoV.UI
             GUILayout.Space(6f);
             DrawSourceCard();
             GUILayout.Space(6f);
-            DrawShadowVisualCard();
-            GUILayout.Space(6f);
             DrawQualityCard();
-            GUILayout.Space(6f);
-            DrawDiagnosticsCard();
 
             GUILayout.EndScrollView();
 
@@ -241,17 +210,6 @@ namespace TSDynamicFoV.UI
 
             if (GUILayout.Button(toggleText, enabled ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
                 _settings.Enabled.Value = !enabled;
-
-            GUILayout.Space(4f);
-            GUILayout.Label("Быстрые пресеты:", _mutedStyle);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Foundry", _buttonStyle))
-                _settings.ApplyPreset(FoVPreset.Foundry);
-            if (GUILayout.Button("Подземелье", _buttonStyle))
-                _settings.ApplyPreset(FoVPreset.Dungeon);
-            if (GUILayout.Button("Тактический", _buttonStyle))
-                _settings.ApplyPreset(FoVPreset.Tactical);
-            GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
         }
@@ -317,7 +275,7 @@ namespace TSDynamicFoV.UI
                 60f,
                 0.5f);
 
-            if (_snapshot.UsesVisionLimit)
+            if (UsesVisionLimit)
                 GUILayout.Label("Toggle Vision Limit активен для источника. Используется дальность миниатюры.", _mutedStyle);
 
             _settings.RangeFadeTiles.Value = DrawSliderRow(
@@ -330,49 +288,10 @@ namespace TSDynamicFoV.UI
             GUILayout.EndVertical();
         }
 
-        private void DrawShadowVisualCard()
-        {
-            GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Внешний вид теней", _sectionStyle);
-
-            int darkPct = Mathf.RoundToInt(_settings.ShadowDarkness.Value * 100f);
-            _settings.ShadowDarkness.Value = DrawSliderRow(
-                $"Затемнение теней: {darkPct}%",
-                _settings.ShadowDarkness.Value,
-                0f,
-                1f,
-                0.01f);
-
-            int desatPct = Mathf.RoundToInt(_settings.ShadowDesaturation.Value * 100f);
-            _settings.ShadowDesaturation.Value = DrawSliderRow(
-                $"Обесцвечивание теней: {desatPct}%",
-                _settings.ShadowDesaturation.Value,
-                0f,
-                1f,
-                0.01f);
-
-            int tintPct = Mathf.RoundToInt(_settings.ShadowTintA.Value * 100f);
-            _settings.ShadowTintA.Value = DrawSliderRow(
-                $"Холодный оттенок тумана: {tintPct}%",
-                _settings.ShadowTintA.Value,
-                0f,
-                1f,
-                0.01f);
-
-            GUILayout.EndVertical();
-        }
-
         private void DrawQualityCard()
         {
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.Label("Края, геометрия и производительность", _sectionStyle);
-
-            bool simplify = GUILayout.Toggle(_settings.SimplifyRoofs.Value, " Упрощённые скаты крыш");
-            if (simplify != _settings.SimplifyRoofs.Value)
-            {
-                _settings.SimplifyRoofs.Value = simplify;
-                _onRecaptureRequested?.Invoke();
-            }
 
             GUILayout.Label("Фильтр теней", _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
@@ -383,52 +302,8 @@ namespace TSDynamicFoV.UI
             DrawPcfButton("PCSS", PcfQuality.Pcss, currentPcf);
             GUILayout.EndHorizontal();
 
-            if (currentPcf == PcfQuality.Smooth9Tap)
-            {
-                _settings.PcfRadius.Value = DrawSliderRow(
-                    $"Ширина фильтра PCF: {_settings.PcfRadius.Value / 0.02f:P0}",
-                    _settings.PcfRadius.Value,
-                    0.0005f,
-                    0.02f,
-                    0.0005f);
-            }
-
             if (currentPcf == PcfQuality.Pcss)
-            {
                 DrawPcssQuality();
-                if (ScreenSpaceFoVRenderer.SupportsHalfResolution)
-                    _settings.PcssTemporalFilter.Value = GUILayout.Toggle(_settings.PcssTemporalFilter.Value,
-                        " Темпоральная стабилизация PCSS");
-                _settings.PcssSourceRadius.Value = DrawSliderRow(
-                    $"Радиус источника PCSS: {_settings.PcssSourceRadius.Value:0.00} тайл.",
-                    _settings.PcssSourceRadius.Value,
-                    0.01f,
-                    0.5f,
-                    0.01f);
-            }
-            else
-            {
-                _settings.EdgeSoftness.Value = DrawSliderRow(
-                    $"Мягкость полутени: {_settings.EdgeSoftness.Value:0.00} тайл.",
-                    _settings.EdgeSoftness.Value,
-                    0.02f,
-                    1.5f,
-                    0.01f);
-            }
-
-            _settings.DepthBias.Value = DrawSliderRow(
-                $"Толщина стен (Depth Bias): {_settings.DepthBias.Value:0.00}",
-                _settings.DepthBias.Value,
-                0.02f,
-                1.2f,
-                0.01f);
-
-            _settings.EyeHeightOffset.Value = DrawSliderRow(
-                $"Смещение глаз (Y): {_settings.EyeHeightOffset.Value:+0.00;-0.00;0.00}",
-                _settings.EyeHeightOffset.Value,
-                -0.5f,
-                1.5f,
-                0.05f);
 
             GUILayout.Space(2f);
             GUILayout.Label("Разрешение карты теней (Cubemap):", _mutedStyle);
@@ -437,8 +312,6 @@ namespace TSDynamicFoV.UI
             DrawResolutionButton("256", CubemapResolutionOption.Res256, currentRes);
             DrawResolutionButton("512", CubemapResolutionOption.Res512, currentRes);
             DrawResolutionButton("1024", CubemapResolutionOption.Res1024, currentRes);
-            DrawResolutionButton("2048", CubemapResolutionOption.Res2048, currentRes);
-            DrawResolutionButton("4096", CubemapResolutionOption.Res4096, currentRes);
             GUILayout.EndHorizontal();
 
             GUILayout.Label("Обновление при движении", _mutedStyle);
@@ -450,34 +323,6 @@ namespace TSDynamicFoV.UI
             DrawDragModeButton("60 Гц", DragUpdateMode.Smooth60Hz, dragMode);
             DrawDragModeButton("Сразу", DragUpdateMode.Immediate, dragMode);
             GUILayout.EndHorizontal();
-
-            GUILayout.EndVertical();
-        }
-
-        private void DrawDiagnosticsCard()
-        {
-            GUILayout.BeginVertical(_cardStyle);
-            string diagTitle = _showDiagnostics ? "▼ Диагностика" : "▶ Диагностика";
-            if (GUILayout.Button(diagTitle, _buttonStyle, GUILayout.Height(22f)))
-                _showDiagnostics = !_showDiagnostics;
-
-            if (_showDiagnostics)
-            {
-                GUILayout.Space(4f);
-                GUILayout.Label($"Шейдер: {_snapshot.ShaderStatus}", _mutedStyle);
-                GUILayout.Label($"Доска готова: {(_snapshot.BoardReady ? "Да" : "Нет")} | Режим: {(_snapshot.IsGmMode ? "ГМ" : "Игрок")}", _mutedStyle);
-                GUILayout.Label($"Пост-процесс активен: {(_snapshot.RendererAttached ? "Да" : "Нет")} (вес {_snapshot.CurrentWeight:0.00})", _mutedStyle);
-                GUILayout.Label($"Источников: {_snapshot.ActiveSourceCount} ({_snapshot.ActiveSourceNames})", _mutedStyle);
-                GUILayout.Label($"Захват cubemap: {_snapshot.LastCaptureMs:0.00} мс | Всего: {_snapshot.TotalCaptures} | В очереди: {_snapshot.PendingDirtyCount}", _mutedStyle);
-                if (_snapshot.CaptureResolution > 0)
-                    GUILayout.Label($"Фактическое разрешение: {_snapshot.CaptureResolution}", _mutedStyle);
-                if (!string.IsNullOrEmpty(_snapshot.CaptureResolutionNote))
-                    GUILayout.Label(_snapshot.CaptureResolutionNote, _mutedStyle);
-                GUILayout.Label($"Упрощённых моделей крыш: {RoofCapturePatch.ProxyCount}", _mutedStyle);
-                GUILayout.Label($"SyncCounter доски: {_snapshot.BoardSyncCounter}", _mutedStyle);
-                if (!string.IsNullOrEmpty(_snapshot.LastCaptureError))
-                    GUILayout.Label($"Ошибка: {_snapshot.LastCaptureError}", _labelStyle);
-            }
 
             GUILayout.EndVertical();
         }

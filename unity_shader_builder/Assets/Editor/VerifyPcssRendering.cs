@@ -41,7 +41,6 @@ public static class VerifyPcssRendering
             effect.SetFloat("_FoVPcssSourceRadius", 0.50f);
             effect.SetFloat("_FoVDepthBias", 0.30f);
             effect.SetFloat("_FoVSlopeBias", 0.015f);
-            effect.SetFloat("_FoVShadowDarkness", 1);
             effect.SetFloat("_FoVEnabledWeight", 1);
             effect.SetVectorArray("_FoVSourceParams", new[] { new Vector4(0, 1, 0, 1) });
 
