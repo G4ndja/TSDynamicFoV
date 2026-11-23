@@ -37,6 +37,7 @@ namespace VerifyDynamicFoV
             TestMaxSourcesCapAndDedup();
             TestRangeClampingAndHelpers();
             TestNeedsRecapture();
+            TestHotkeyRebindHelper();
             TestLoginFormatter();
             TestBuiltAssemblyEmbeddedBundle(args);
 
@@ -159,6 +160,45 @@ namespace VerifyDynamicFoV
             Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1.08f, 2f, 3f, 42, 42, 30f, 30f), "Movement > 0.05 tiles should trigger recapture");
             Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1f, 2f, 3f, 42, 43, 30f, 30f), "Board SyncworthyGameEventsCounter change should trigger recapture");
             Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1f, 2f, 3f, 42, 42, 30f, 32f), "Capture range change should trigger recapture");
+        }
+
+        private static void TestHotkeyRebindHelper()
+        {
+            const int none = 0;
+            const int escape = 27;
+            const int home = 278;
+            const int end = 279;
+            const int f10 = 291;
+            const int leftShift = 304;
+            const int mouse0 = 323;
+
+            bool IsDisallowed(int code) => code == leftShift || code == mouse0;
+
+            // 1. Normal assignment (Home -> F10)
+            HotkeyRebindHelper.ResolveRebind(f10, home, end, escape, none, IsDisallowed, out int t1, out int o1, out bool c1, out bool a1);
+            Assert(a1 && !c1 && t1 == f10 && o1 == end, "Normal assignment should update target and keep other key");
+
+            // 2. Escape cancels without modifying keys
+            HotkeyRebindHelper.ResolveRebind(escape, home, end, escape, none, IsDisallowed, out int t2, out int o2, out bool c2, out bool a2);
+            Assert(!a2 && c2 && t2 == home && o2 == end, "Escape should cancel and keep original keys");
+
+            // 3. Disallowed key (modifier / mouse) ignored without accepting or cancelling
+            HotkeyRebindHelper.ResolveRebind(leftShift, home, end, escape, none, IsDisallowed, out int t3, out int o3, out bool c3, out bool a3);
+            Assert(!a3 && !c3 && t3 == home && o3 == end, "Modifier key should be ignored cleanly");
+            HotkeyRebindHelper.ResolveRebind(mouse0, home, end, escape, none, IsDisallowed, out int t4, out int o4, out bool c4, out bool a4);
+            Assert(!a4 && !c4 && t4 == home && o4 == end, "Mouse button should be ignored cleanly");
+
+            // 4. Conflict swap: binding Toggle (Home) to End swaps Settings (End) to Home
+            HotkeyRebindHelper.ResolveRebind(end, home, end, escape, none, IsDisallowed, out int t5, out int o5, out bool c5, out bool a5);
+            Assert(a5 && !c5 && t5 == end && o5 == home, "Conflicting assignment should swap keys");
+
+            // 5. Binding when target is None and other is End -> no unexpected swap
+            HotkeyRebindHelper.ResolveRebind(f10, none, end, escape, none, IsDisallowed, out int t6, out int o6, out bool c6, out bool a6);
+            Assert(a6 && !c6 && t6 == f10 && o6 == end, "Rebinding from None to F10 should leave other key intact");
+
+            // 6. Rebinding to a key when other is None -> no swap
+            HotkeyRebindHelper.ResolveRebind(f10, home, none, escape, none, IsDisallowed, out int t7, out int o7, out bool c7, out bool a7);
+            Assert(a7 && !c7 && t7 == f10 && o7 == none, "Rebinding when other key is None should keep other as None");
         }
 
         private static void TestLoginFormatter()

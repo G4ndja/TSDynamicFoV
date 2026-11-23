@@ -82,14 +82,29 @@ namespace TSDynamicFoV.Config
             ToggleHotkey = config.Bind(
                 "Общие",
                 "ToggleHotkey",
-                KeyCode.F8,
+                KeyCode.Home,
                 "Клавиша быстрого включения/выключения эффекта FoV.");
 
             SettingsHotkey = config.Bind(
                 "Общие",
                 "SettingsHotkey",
-                KeyCode.F9,
+                KeyCode.End,
                 "Клавиша открытия/скрытия окна настроек TSDynamicFoV.");
+
+            var migratedHotkeys = config.Bind(
+                "Общие",
+                "MigratedHotkeysToHomeEnd",
+                false,
+                "Служебный флаг однократной миграции горячих клавиш с F8/F9 на Home/End.");
+
+            if (!migratedHotkeys.Value)
+            {
+                if (ToggleHotkey.Value == KeyCode.F8)
+                    ToggleHotkey.Value = KeyCode.Home;
+                if (SettingsHotkey.Value == KeyCode.F9)
+                    SettingsHotkey.Value = KeyCode.End;
+                migratedHotkeys.Value = true;
+            }
 
             SourceMode = config.Bind(
                 "Источники зрения",
@@ -256,6 +271,8 @@ namespace TSDynamicFoV.Config
 
         public void ResetToDefaults()
         {
+            ToggleHotkey.Value = KeyCode.Home;
+            SettingsHotkey.Value = KeyCode.End;
             SourceMode.Value = VisionSourceMode.Auto;
             GmPreviewSelected.Value = true;
             UseCreatureVisionRange.Value = false;

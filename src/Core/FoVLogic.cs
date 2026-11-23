@@ -252,6 +252,48 @@ namespace TSDynamicFoV.Core
     }
 
     /// <summary>
+    /// Resolves single-key hotkey rebinding, Escape cancellation, disallowed-key filtering, and conflict swapping.
+    /// </summary>
+    public static class HotkeyRebindHelper
+    {
+        public static void ResolveRebind(
+            int pressedKey,
+            int currentTargetKey,
+            int currentOtherKey,
+            int escapeKey,
+            int noneKey,
+            Func<int, bool> isDisallowedKey,
+            out int newTargetKey,
+            out int newOtherKey,
+            out bool cancelled,
+            out bool accepted)
+        {
+            newTargetKey = currentTargetKey;
+            newOtherKey = currentOtherKey;
+            cancelled = false;
+            accepted = false;
+
+            if (pressedKey == noneKey)
+                return;
+
+            if (pressedKey == escapeKey)
+            {
+                cancelled = true;
+                return;
+            }
+
+            if (isDisallowedKey != null && isDisallowedKey(pressedKey))
+                return;
+
+            accepted = true;
+            newTargetKey = pressedKey;
+
+            if (currentOtherKey == pressedKey && currentOtherKey != noneKey)
+                newOtherKey = currentTargetKey;
+        }
+    }
+
+    /// <summary>
     /// Formats and manages the mod entry shown on TaleSpire's Login screen.
     /// </summary>
     public static class LoginModListFormatter

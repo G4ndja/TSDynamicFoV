@@ -28,6 +28,13 @@ namespace TSDynamicFoV.UI
     /// </summary>
     public sealed class FoVSettingsWindow : IDisposable
     {
+        private enum RebindTarget
+        {
+            None = 0,
+            Toggle = 1,
+            Settings = 2
+        }
+
         private const int WindowId = 48192;
 
         private readonly FoVSettings _settings;
@@ -35,8 +42,11 @@ namespace TSDynamicFoV.UI
 
         private Rect _windowRect = new Rect(24f, 90f, 355f, 600f);
         private Vector2 _scrollPos;
+        private bool _isOpen;
         private bool _showDiagnostics;
         private bool _stylesInitialized;
+        private RebindTarget _rebindingTarget = RebindTarget.None;
+        private int _suppressHotkeysUntilFrame = -1;
 
         private Texture2D _bgTex;
         private Texture2D _cardTex;
@@ -55,7 +65,19 @@ namespace TSDynamicFoV.UI
 
         private FoVDiagnosticsSnapshot _snapshot = new FoVDiagnosticsSnapshot();
 
-        public bool IsOpen { get; set; }
+        public bool IsOpen
+        {
+            get => _isOpen;
+            set
+            {
+                _isOpen = value;
+                if (!_isOpen)
+                    _rebindingTarget = RebindTarget.None;
+            }
+        }
+
+        public bool IsCapturingHotkey =>
+            (_isOpen && _rebindingTarget != RebindTarget.None) || Time.frameCount <= _suppressHotkeysUntilFrame;
 
         public FoVSettingsWindow(FoVSettings settings, Action onRecaptureRequested)
         {
@@ -71,10 +93,11 @@ namespace TSDynamicFoV.UI
 
         public void Draw()
         {
-            if (!IsOpen)
+            if (!_isOpen)
                 return;
 
             EnsureStyles();
+            ProcessHotkeyCapture();
 
             float maxX = Mathf.Max(20f, Screen.width - _windowRect.width - 10f);
             float maxY = Mathf.Max(20f, Screen.height - _windowRect.height - 10f);
@@ -83,6 +106,82 @@ namespace TSDynamicFoV.UI
             _windowRect.height = Mathf.Min(620f, Mathf.Max(340f, Screen.height - 40f));
 
             _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
+        }
+
+        private void ProcessHotkeyCapture()
+        {
+            if (_rebindingTarget == RebindTarget.None)
+                return;
+
+            Event e = Event.current;
+            if (e == null || e.type != EventType.KeyDown || e.keyCode == KeyCode.None)
+                return;
+
+            bool isToggleTarget = _rebindingTarget == RebindTarget.Toggle;
+            KeyCode currentTarget = isToggleTarget ? _settings.ToggleHotkey.Value : _settings.SettingsHotkey.Value;
+            KeyCode currentOther = isToggleTarget ? _settings.SettingsHotkey.Value : _settings.ToggleHotkey.Value;
+
+            HotkeyRebindHelper.ResolveRebind(
+                (int)e.keyCode,
+                (int)currentTarget,
+                (int)currentOther,
+                (int)KeyCode.Escape,
+                (int)KeyCode.None,
+                code => IsDisallowedRebindKey((KeyCode)code),
+                out int newTarget,
+                out int newOther,
+                out bool cancelled,
+                out bool accepted);
+
+            if (cancelled)
+            {
+                _rebindingTarget = RebindTarget.None;
+                _suppressHotkeysUntilFrame = Time.frameCount + 1;
+                e.Use();
+                return;
+            }
+
+            if (accepted)
+            {
+                if (isToggleTarget)
+                {
+                    _settings.ToggleHotkey.Value = (KeyCode)newTarget;
+                    _settings.SettingsHotkey.Value = (KeyCode)newOther;
+                }
+                else
+                {
+                    _settings.SettingsHotkey.Value = (KeyCode)newTarget;
+                    _settings.ToggleHotkey.Value = (KeyCode)newOther;
+                }
+
+                _rebindingTarget = RebindTarget.None;
+                _suppressHotkeysUntilFrame = Time.frameCount + 1;
+                e.Use();
+            }
+        }
+
+        private static bool IsDisallowedRebindKey(KeyCode key)
+        {
+            if (key >= KeyCode.Mouse0 && key <= KeyCode.Mouse6)
+                return true;
+
+            switch (key)
+            {
+                case KeyCode.LeftShift:
+                case KeyCode.RightShift:
+                case KeyCode.LeftControl:
+                case KeyCode.RightControl:
+                case KeyCode.LeftAlt:
+                case KeyCode.RightAlt:
+                case KeyCode.AltGr:
+                case KeyCode.LeftCommand:
+                case KeyCode.RightCommand:
+                case KeyCode.LeftWindows:
+                case KeyCode.RightWindows:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private void DrawWindowContents(int id)
@@ -98,6 +197,8 @@ namespace TSDynamicFoV.UI
             _scrollPos = GUILayout.BeginScrollView(_scrollPos);
 
             DrawMainCard();
+            GUILayout.Space(6f);
+            DrawHotkeysCard();
             GUILayout.Space(6f);
             DrawSourceCard();
             GUILayout.Space(6f);
@@ -115,6 +216,7 @@ namespace TSDynamicFoV.UI
                 _onRecaptureRequested?.Invoke();
             if (GUILayout.Button("Сброс настроек", _buttonStyle, GUILayout.Height(26f)))
             {
+                _rebindingTarget = RebindTarget.None;
                 _settings.ResetToDefaults();
                 _onRecaptureRequested?.Invoke();
             }
@@ -128,9 +230,11 @@ namespace TSDynamicFoV.UI
             GUILayout.BeginVertical(_cardStyle);
 
             bool enabled = _settings.Enabled.Value;
+            KeyCode toggleKey = _settings.ToggleHotkey.Value;
+            string keySuffix = toggleKey == KeyCode.None ? string.Empty : $" [{toggleKey}]";
             string toggleText = enabled
-                ? $"FoV Включено [{_settings.ToggleHotkey.Value}]"
-                : $"FoV Выключено [{_settings.ToggleHotkey.Value}]";
+                ? $"FoV Включено{keySuffix}"
+                : $"FoV Выключено{keySuffix}";
 
             if (GUILayout.Button(toggleText, enabled ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
                 _settings.Enabled.Value = !enabled;
@@ -147,6 +251,40 @@ namespace TSDynamicFoV.UI
             GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
+        }
+
+        private void DrawHotkeysCard()
+        {
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label("Горячие клавиши", _sectionStyle);
+
+            DrawHotkeyBindRow("Вкл / выкл FoV:", RebindTarget.Toggle, _settings.ToggleHotkey.Value, key => _settings.ToggleHotkey.Value = key);
+            DrawHotkeyBindRow("Окно настроек:", RebindTarget.Settings, _settings.SettingsHotkey.Value, key => _settings.SettingsHotkey.Value = key);
+
+            if (_rebindingTarget != RebindTarget.None)
+                GUILayout.Label("Нажмите любую клавишу (Esc — отмена)", _mutedStyle);
+
+            GUILayout.EndVertical();
+        }
+
+        private void DrawHotkeyBindRow(string label, RebindTarget target, KeyCode currentKey, Action<KeyCode> setKey)
+        {
+            bool capturing = _rebindingTarget == target;
+            string keyText = capturing
+                ? "Нажмите клавишу..."
+                : (currentKey == KeyCode.None ? "Не задана" : currentKey.ToString());
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, _labelStyle, GUILayout.Width(120f));
+            if (GUILayout.Button(keyText, capturing ? _activeButtonStyle : _buttonStyle, GUILayout.Height(22f)))
+                _rebindingTarget = capturing ? RebindTarget.None : target;
+            if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(24f), GUILayout.Height(22f)))
+            {
+                if (capturing)
+                    _rebindingTarget = RebindTarget.None;
+                setKey(KeyCode.None);
+            }
+            GUILayout.EndHorizontal();
         }
 
         private void DrawSourceCard()
