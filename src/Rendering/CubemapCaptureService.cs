@@ -129,6 +129,8 @@ namespace TSDynamicFoV.Rendering
             if (!EnsureResources(resolution, sourceCount, logger))
                 return;
 
+            if (FloorCaptureMeshes.ResolvePending())
+                MarkAllDirty();
             AssignStableSlots(activeSources, sourceCount);
 
             double now = Time.unscaledTimeAsDouble;
