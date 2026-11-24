@@ -31,6 +31,7 @@ namespace TSDynamicFoV.Rendering
         private ComputeBuffer _offsetBuffer, _transforms;
         private GraphicsBuffer _template, _args;
         private bool _layoutDirty = true;
+        private int _floorRevision;
 
         public BoardOccluderCapture(BoardPresentation board, ComputeShader prototype)
         {
@@ -87,7 +88,7 @@ namespace TSDynamicFoV.Rendering
                 _cull.SetBuffer(_kernel, MasterTransforms, _transforms);
                 _layoutDirty = true;
             }
-            if (_layoutDirty || CountsChanged(meshCount))
+            if (_layoutDirty || _floorRevision != FloorCaptureMeshes.Revision || CountsChanged(meshCount))
                 RecordLayout(meshCount, total, occluder);
 
             // Reset only our arguments. Layout changes upload the immutable template once;
@@ -137,11 +138,11 @@ namespace TSDynamicFoV.Rendering
                 _offsets[i] = offset;
                 if (_counts[i] == 0) continue;
                 var renderer = PlaceableManager.GetAssetMeshRendererByGlobalIndex(i);
-                var mesh = RoofCapturePatch.CaptureMesh(renderer);
+                var mesh = OccluderCaptureMeshes.CaptureMesh(renderer, out uint proxyIndexCount);
                 // TaleSpire uses the visual submesh layout even for authored alternate occluders.
                 var args = new IndirectInstancingArgs(renderer.Mesh, renderer.SubMeshIndex);
-                if (!ReferenceEquals(mesh, renderer.OccluderMesh))
-                    args.IndexCountPerInstance = RoofProxyMesh.ProxyIndexCount;
+                if (proxyIndexCount != 0)
+                    args.IndexCountPerInstance = proxyIndexCount;
                 for (int face = 0; face < 6; ++face)
                     _initialArgs[6 * i + face] = args;
                 _draw.AddMesh(mesh, renderer.SubMeshIndex, material, i, offset, faceStride, _transforms, _args);
@@ -150,6 +151,7 @@ namespace TSDynamicFoV.Rendering
             _template.SetData(_initialArgs);
             _offsetBuffer.SetData(_offsets);
             Array.Copy(_counts, _lastCounts, meshCount);
+            _floorRevision = FloorCaptureMeshes.Revision;
             _layoutDirty = false;
         }
 

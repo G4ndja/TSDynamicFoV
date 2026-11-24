@@ -390,13 +390,13 @@ namespace TSDynamicFoV.Rendering
                     return;
                 }
 
-                RoofCapturePatch.CaptureCamera = _captureCamera;
+                OccluderCaptureMeshes.CaptureCamera = _captureCamera;
                 board.CullAndRenderOccludersToCubemap(_captureCamera, eye, range,
                     _scratchCubemap, _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial, OccluderLayerId);
             }
             finally
             {
-                RoofCapturePatch.CaptureCamera = null;
+                OccluderCaptureMeshes.CaptureCamera = null;
                 QualitySettings.shadowDistance = savedShadowDistance;
                 SharedBatchRenderer.SetBatchShadowRenderingState(true);
             }

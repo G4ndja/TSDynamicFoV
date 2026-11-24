@@ -18,7 +18,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.1.2";
+        public const string PluginVersion = "1.1.3";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -52,7 +52,7 @@ namespace TSDynamicFoV
             _presetSync = new PresetPhotonSync(_presets, Logger);
 
             _shaderLoader = new FoVShaderLoader();
-            RoofCapturePatch.Initialize(Logger);
+            OccluderCaptureMeshes.Initialize(Logger);
             _captureService = new CubemapCaptureService();
             _renderer = new ScreenSpaceFoVRenderer();
             _settingsWindow = new FoVSettingsWindow(_settings, _presets, EditPresets, InvalidateCapture);
@@ -194,9 +194,9 @@ namespace TSDynamicFoV
         private void OnCurrentBoardChanged()
         {
             _presetSync?.Dispose();
-            RoofCapturePatch.Clear();
-            TaleSpireVisionBridge.ClearCaches();
             _captureService?.ResetBoardCache();
+            OccluderCaptureMeshes.Clear();
+            TaleSpireVisionBridge.ClearCaches();
             _renderer?.InvalidateHistory();
             RefreshBoardPresentationHook();
         }
@@ -278,7 +278,7 @@ namespace TSDynamicFoV
             _settingsWindow?.Dispose();
             _renderer?.Dispose();
             _captureService?.Dispose();
-            RoofCapturePatch.Shutdown();
+            OccluderCaptureMeshes.Shutdown();
             _shaderLoader?.Dispose();
             InjectionFlagHelper.Shutdown();
 

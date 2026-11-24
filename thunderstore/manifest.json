@@ -1,6 +1,6 @@
 {
   "name": "TSDynamicFoV",
-  "version_number": "1.1.2",
+  "version_number": "1.1.3",
   "website_url": "",
   "description": "Динамическое поле зрения для TaleSpire. Мягкие тени от стен и укрытий, три редактируемых пресета с синхронизацией между мастером и игроками.",
   "dependencies": [
