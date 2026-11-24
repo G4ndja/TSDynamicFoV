@@ -18,7 +18,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.1.1";
+        public const string PluginVersion = "1.1.2";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);

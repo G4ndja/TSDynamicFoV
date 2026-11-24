@@ -45,6 +45,8 @@ namespace TSDynamicFoV.Rendering
             _draw = new CubemapFaceCommands();
         }
 
+        public bool UsesCamera => _draw.UsesCamera;
+
         public void Capture(BoardPresentation board, Camera camera, Vector3 eye, float range,
             RenderTexture target, Material occluder, Mesh floor, Material floorMaterial)
         {
@@ -71,8 +73,7 @@ namespace TSDynamicFoV.Rendering
             }
             if (total == 0)
             {
-                camera.transform.position = eye;
-                if (!camera.RenderToCubemap(target, 63)) throw new InvalidOperationException("Empty-zone cubemap failed.");
+                _draw.Render(camera, eye, range, target, null, floorMaterial);
                 return;
             }
 

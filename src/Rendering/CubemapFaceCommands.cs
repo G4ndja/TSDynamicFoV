@@ -9,7 +9,18 @@ namespace TSDynamicFoV.Rendering
     internal sealed class CubemapFaceCommands : IDisposable
     {
         private static readonly int MasterTransforms = Shader.PropertyToID("TS_Zone_MasterTransformBuffer");
+        private static readonly int CameraPosition = Shader.PropertyToID("_WorldSpaceCameraPos");
         private static readonly int MeshOffset = Shader.PropertyToID("TS_Zone_AssetMeshRendererOffset");
+        // View-space row axes in Unity cubemap-face order.
+        private static readonly Vector3[] Right = {
+            Vector3.back, Vector3.forward, Vector3.right, Vector3.right, Vector3.right, Vector3.left
+        };
+        private static readonly Vector3[] Up = {
+            Vector3.down, Vector3.down, Vector3.forward, Vector3.back, Vector3.down, Vector3.down
+        };
+        private static readonly Vector3[] Back = {
+            Vector3.left, Vector3.right, Vector3.down, Vector3.up, Vector3.back, Vector3.forward
+        };
         private static readonly Quaternion[] Rotations = {
             Quaternion.Euler(0, 90, 0), Quaternion.Euler(0, -90, 0),
             Quaternion.Euler(-90, 0, 0), Quaternion.Euler(90, 0, 0),
@@ -18,6 +29,8 @@ namespace TSDynamicFoV.Rendering
         private readonly CommandBuffer[] _faces = new CommandBuffer[6];
         private readonly CommandBuffer _floor = new CommandBuffer { name = "FoV capture floor" };
         private readonly MaterialPropertyBlock _properties = new MaterialPropertyBlock();
+
+        public bool UsesCamera { get; } = SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11;
 
         public CubemapFaceCommands()
         {
@@ -44,9 +57,28 @@ namespace TSDynamicFoV.Rendering
 
         public void Render(Camera camera, Vector3 eye, float range, RenderTexture target, Mesh floor, Material floorMaterial)
         {
+            bool hasGeometry = floor != null;
             _floor.Clear();
-            _floor.DrawMesh(floor, Matrix4x4.TRS(new Vector3(eye.x, -0.5f, eye.z), Quaternion.identity,
-                new Vector3(range * 4f, 1f, range * 4f)), floorMaterial, 0, 0);
+            if (hasGeometry)
+            {
+                _floor.DrawMesh(floor, Matrix4x4.TRS(new Vector3(eye.x, -0.5f, eye.z), Quaternion.identity,
+                    new Vector3(range * 4f, 1f, range * 4f)), floorMaterial, 0, 0);
+            }
+
+            if (!UsesCamera)
+            {
+                RenderFacesDirectly(camera, eye, target, hasGeometry);
+                return;
+            }
+
+            if (!hasGeometry)
+            {
+                camera.transform.position = eye;
+                if (!camera.RenderToCubemap(target, 63))
+                    throw new InvalidOperationException("Empty-zone cubemap failed.");
+                return;
+            }
+
             for (int face = 0; face < 6; ++face)
             {
                 camera.transform.SetPositionAndRotation(eye, Rotations[face]);
@@ -65,6 +97,48 @@ namespace TSDynamicFoV.Rendering
                 finally { camera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, pass); }
             }
         }
+
+        // Match the built-in cubemap camera's exact face basis. Approximating the 90-degree
+        // rotations with quaternions can shift depth comparisons along overlapping triangles.
+        private void RenderFacesDirectly(Camera camera, Vector3 eye, RenderTexture target, bool hasGeometry)
+        {
+            var projection = Matrix4x4.Perspective(90f, 1f, camera.nearClipPlane, camera.farClipPlane);
+            var previousTarget = RenderTexture.active;
+            var previousPosition = Shader.GetGlobalVector(CameraPosition);
+            bool previousCulling = GL.invertCulling;
+            GL.PushMatrix();
+            try
+            {
+                GL.invertCulling = true;
+                Shader.SetGlobalVector(CameraPosition, eye);
+                for (int face = 0; face < 6; ++face)
+                {
+                    Graphics.SetRenderTarget(target, 0, (CubemapFace)face);
+                    GL.Clear(true, true, camera.backgroundColor);
+                    if (!hasGeometry)
+                        continue;
+
+                    var view = Matrix4x4.identity;
+                    view.SetRow(0, ViewRow(Right[face], eye));
+                    view.SetRow(1, ViewRow(Up[face], eye));
+                    view.SetRow(2, ViewRow(Back[face], eye));
+                    GL.modelview = view;
+                    GL.LoadProjectionMatrix(projection);
+                    Graphics.ExecuteCommandBuffer(_faces[face]);
+                    Graphics.ExecuteCommandBuffer(_floor);
+                }
+            }
+            finally
+            {
+                GL.invertCulling = previousCulling;
+                GL.PopMatrix();
+                RenderTexture.active = previousTarget;
+                Shader.SetGlobalVector(CameraPosition, previousPosition);
+            }
+        }
+
+        private static Vector4 ViewRow(Vector3 axis, Vector3 eye) =>
+            new Vector4(axis.x, axis.y, axis.z, -Vector3.Dot(axis, eye));
 
         public void Dispose()
         {

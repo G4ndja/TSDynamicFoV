@@ -314,7 +314,6 @@ namespace TSDynamicFoV.Rendering
             float captureRange,
             ManualLogSource logger)
         {
-            float savedShadowDistance = QualitySettings.shadowDistance;
             try
             {
                 _captureCamera.farClipPlane = captureRange;
@@ -324,17 +323,21 @@ namespace TSDynamicFoV.Rendering
                     0f,
                     0f);
 
-                SharedBatchRenderer.SetBatchShadowRenderingState(false);
-                QualitySettings.shadowDistance = 0f;
-
                 var eyePos = new float3(source.EyeX, source.EyeY, source.EyeZ);
                 if (!_useNativeFallback)
                 {
                     try
                     {
-                        _boardCapture ??= new BoardOccluderCapture(boardPresentation, CameraController.Instance.CullingComputeShader);
-                        _boardCapture.Capture(boardPresentation, _captureCamera, eyePos, captureRange, _scratchCubemap,
-                            _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial);
+                        if (_boardCapture == null)
+                        {
+                            _boardCapture = new BoardOccluderCapture(boardPresentation, CameraController.Instance.CullingComputeShader);
+                            logger?.LogInfo(_boardCapture.UsesCamera ? "FoV capture uses the cubemap camera." : "FoV capture renders directly into cubemap faces.");
+                        }
+
+                        if (_boardCapture.UsesCamera)
+                            CaptureWithCamera(boardPresentation, eyePos, captureRange);
+                        else
+                            DrawBoardCubemap(boardPresentation, eyePos, captureRange);
                     }
                     catch (Exception ex)
                     {
@@ -345,11 +348,7 @@ namespace TSDynamicFoV.Rendering
                     }
                 }
                 if (_useNativeFallback)
-                {
-                    RoofCapturePatch.CaptureCamera = _captureCamera;
-                    boardPresentation.CullAndRenderOccludersToCubemap(_captureCamera, eyePos, captureRange,
-                        _scratchCubemap, _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial, OccluderLayerId);
-                }
+                    CaptureWithCamera(boardPresentation, eyePos, captureRange);
 
                 if (_cubeArray != null)
                 {
@@ -371,6 +370,29 @@ namespace TSDynamicFoV.Rendering
                 if (_cubeArray == null)
                     _slots[slotIdx].IsValid = false;
                 logger?.LogWarning($"FoV cubemap capture failed for '{source.Name}': {ex.Message}");
+            }
+        }
+
+        private void DrawBoardCubemap(BoardPresentation board, float3 eye, float range) =>
+            _boardCapture.Capture(board, _captureCamera, eye, range, _scratchCubemap,
+                _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial);
+
+        private void CaptureWithCamera(BoardPresentation board, float3 eye, float range)
+        {
+            float savedShadowDistance = QualitySettings.shadowDistance;
+            try
+            {
+                SharedBatchRenderer.SetBatchShadowRenderingState(false);
+                QualitySettings.shadowDistance = 0f;
+                if (_boardCapture != null)
+                {
+                    DrawBoardCubemap(board, eye, range);
+                    return;
+                }
+
+                RoofCapturePatch.CaptureCamera = _captureCamera;
+                board.CullAndRenderOccludersToCubemap(_captureCamera, eye, range,
+                    _scratchCubemap, _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial, OccluderLayerId);
             }
             finally
             {
