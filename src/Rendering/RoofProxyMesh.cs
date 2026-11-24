@@ -5,6 +5,8 @@ namespace TSDynamicFoV.Rendering
 {
     internal static class RoofProxyMesh
     {
+        internal const int ProxyIndexCount = 36;
+
         // Verified Taleweaver families with local Z up. Accessories, holes and
         // non-planar sections keep their authored occluder.
         public static bool IsCandidate(string name)
@@ -20,7 +22,7 @@ namespace TSDynamicFoV.Rendering
         {
             if (mesh == null || !mesh.isReadable || mesh.subMeshCount != 1 ||
                 mesh.GetTopology(0) != MeshTopology.Triangles || mesh.GetIndexStart(0) != 0 ||
-                mesh.GetBaseVertex(0) != 0 || mesh.GetIndexCount(0) < 36)
+                mesh.GetBaseVertex(0) != 0 || mesh.GetIndexCount(0) < ProxyIndexCount)
                 return null;
 
             Bounds b = mesh.bounds;

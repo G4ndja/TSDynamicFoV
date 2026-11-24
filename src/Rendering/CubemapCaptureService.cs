@@ -11,8 +11,7 @@ using UnityEngine.Rendering;
 namespace TSDynamicFoV.Rendering
 {
     /// <summary>
-    /// Captures TaleSpire's native occluders into a floating-point cubemap
-    /// strictly during Update() using BoardPresentation.CullAndRenderOccludersToCubemap.
+    /// Captures TaleSpire's native occluders into a floating-point cubemap during Update().
     /// </summary>
     public sealed class CubemapCaptureService : IDisposable
     {
@@ -42,6 +41,9 @@ namespace TSDynamicFoV.Rendering
         private readonly Comparison<int> _compareCapturePriority;
         private readonly float[] _captureRanges = new float[MaxSlots];
 
+        private BoardPresentation _captureBoard;
+        private BoardOccluderCapture _boardCapture;
+        private bool _useNativeFallback;
         private Camera _captureCamera;
         private GameObject _captureCameraObj;
         private GameObject _dummyCubeObj;
@@ -80,6 +82,15 @@ namespace TSDynamicFoV.Rendering
 
         public void ResetBoardCache()
         {
+            _boardCapture?.Dispose();
+            _boardCapture = null;
+            _captureBoard = null;
+            _useNativeFallback = false;
+            ResetSlots();
+        }
+
+        private void ResetSlots()
+        {
             for (int i = 0; i < MaxSlots; i++)
             {
                 _slots[i].CreatureId = null;
@@ -109,6 +120,11 @@ namespace TSDynamicFoV.Rendering
             if (activeSources == null || activeSources.Count == 0 || boardPresentation == null)
                 return;
 
+            if (!ReferenceEquals(_captureBoard, boardPresentation))
+            {
+                ResetBoardCache();
+                _captureBoard = boardPresentation;
+            }
             int sourceCount = Math.Min(activeSources.Count, MaxSlots);
             if (!EnsureResources(resolution, sourceCount, logger))
                 return;
@@ -312,16 +328,28 @@ namespace TSDynamicFoV.Rendering
                 QualitySettings.shadowDistance = 0f;
 
                 var eyePos = new float3(source.EyeX, source.EyeY, source.EyeZ);
-                RoofCapturePatch.CaptureCamera = _captureCamera;
-                boardPresentation.CullAndRenderOccludersToCubemap(
-                    _captureCamera,
-                    eyePos,
-                    captureRange,
-                    _scratchCubemap,
-                    _tilePropOccluderMaterial,
-                    _dummyFloorMesh,
-                    _standardOccluderMaterial,
-                    OccluderLayerId);
+                if (!_useNativeFallback)
+                {
+                    try
+                    {
+                        _boardCapture ??= new BoardOccluderCapture(boardPresentation, CameraController.Instance.CullingComputeShader);
+                        _boardCapture.Capture(boardPresentation, _captureCamera, eyePos, captureRange, _scratchCubemap,
+                            _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial);
+                    }
+                    catch (Exception ex)
+                    {
+                        _useNativeFallback = true;
+                        _boardCapture?.Dispose();
+                        _boardCapture = null;
+                        logger?.LogWarning($"FoV capture using native fallback on this board: {ex.Message}");
+                    }
+                }
+                if (_useNativeFallback)
+                {
+                    RoofCapturePatch.CaptureCamera = _captureCamera;
+                    boardPresentation.CullAndRenderOccludersToCubemap(_captureCamera, eyePos, captureRange,
+                        _scratchCubemap, _tilePropOccluderMaterial, _dummyFloorMesh, _standardOccluderMaterial, OccluderLayerId);
+                }
 
                 if (_cubeArray != null)
                 {
@@ -421,7 +449,7 @@ namespace TSDynamicFoV.Rendering
             _requestedCapacity = capacity;
             _nextAllocationAttempt = now + 1.0;
             ReleaseRenderTextures();
-            ResetBoardCache();
+            ResetSlots();
             int maxSize = SystemInfo.maxCubemapSize;
             for (int candidate = resolution; candidate >= 256; candidate /= 2)
             {
@@ -518,6 +546,7 @@ namespace TSDynamicFoV.Rendering
 
         public void Dispose()
         {
+            ResetBoardCache();
             ReleaseRenderTextures();
 
             if (_standardOccluderMaterial != null)

@@ -45,8 +45,13 @@ namespace TSDynamicFoV.Rendering
 
         private static Mesh Resolve(AssetMeshRenderer renderer, Camera camera)
         {
+            return ReferenceEquals(camera, CaptureCamera) ? CaptureMesh(renderer) : renderer.OccluderMesh;
+        }
+
+        internal static Mesh CaptureMesh(AssetMeshRenderer renderer)
+        {
             Mesh source = renderer.Mesh;
-            if (!ReferenceEquals(camera, CaptureCamera) || source == null) return renderer.OccluderMesh;
+            if (source == null) return renderer.OccluderMesh;
             if (!Cache.TryGetValue(source, out Mesh proxy))
             {
                 proxy = RoofProxyMesh.IsCandidate(source.name) ? RoofProxyMesh.Build(source) : null;

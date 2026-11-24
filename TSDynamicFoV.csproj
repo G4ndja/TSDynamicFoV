@@ -76,6 +76,10 @@
     </Reference>
 
     <!-- Unity Engine & UI -->
+    <Reference Include="Unity.Collections">
+      <HintPath>$(TaleSpireManagedDir)\Unity.Collections.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Unity.Mathematics">
       <HintPath>$(TaleSpireManagedDir)\Unity.Mathematics.dll</HintPath>
       <Private>false</Private>
