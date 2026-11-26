@@ -97,7 +97,25 @@ public static class VerifyPcssRendering
                 int distant = EdgeWidth(30f);
                 if (contact < 1 || distant <= 1.5f * contact)
                     throw new InvalidOperationException($"Unexpected contact/distant widths {contact}/{distant}");
-                Debug.Log($"PCSS GPU checks passed at {(halfResolution ? "half" : "full")} resolution, 18 closed frames, edge widths {contact}/{distant} px.");
+
+                // Verify that distant penumbra width stays consistent between 256 and 1024 cubemaps.
+                var hiDepths = new Color[RoofSize * RoofSize];
+                for (int i = 0; i < hiDepths.Length; ++i) hiDepths[i].r = 25f;
+                for (int face = 0; face < 6; ++face) roofCube.SetPixels(hiDepths, (CubemapFace)face, 0);
+                for (int y = 0; y < RoofSize; ++y)
+                    for (int x = RoofSize / 2; x < RoofSize; ++x)
+                        hiDepths[y * RoofSize + x].r = 10801f;
+                roofCube.SetPixels(hiDepths, CubemapFace.PositiveZ, 0);
+                roofCube.Apply(false);
+                effect.SetTexture("_FoVCubeArray", roofCube);
+                effect.SetFloat("_FoVCubeSize", RoofSize);
+                int distant1024 = EdgeWidth(30f);
+                effect.SetTexture("_FoVCubeArray", cube);
+                effect.SetFloat("_FoVCubeSize", Size);
+                if (Math.Abs(distant1024 - distant) > Math.Max(12, distant / 3))
+                    throw new InvalidOperationException($"Penumbra width drifted across resolutions: 256={distant}px vs 1024={distant1024}px");
+
+                Debug.Log($"PCSS GPU checks passed at {(halfResolution ? "half" : "full")} resolution, 18 closed frames, edge widths {contact}/{distant} px (1024={distant1024} px).");
 
                 int EdgeWidth(float z)
                 {

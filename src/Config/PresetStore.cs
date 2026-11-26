@@ -48,7 +48,7 @@ namespace TSDynamicFoV.Config
             return new PresetLibrary(_selection.Value, Read(0), Read(1), Read(2));
         }
 
-        public void Save(PresetLibrary library)
+        public void Apply(PresetLibrary library)
         {
             bool auto = _config.SaveOnConfigSet;
             _config.SaveOnConfigSet = false;
@@ -66,7 +66,12 @@ namespace TSDynamicFoV.Config
                 }
             }
             finally { _config.SaveOnConfigSet = auto; }
-            if (auto) _config.Save();
+        }
+
+        public void Save(PresetLibrary library)
+        {
+            Apply(library);
+            _config.Save();
         }
     }
 }

@@ -18,6 +18,7 @@ namespace TSDynamicFoV.Rendering
 
         private readonly string[] _sourceIds = new string[FoVLogic.MaxSupportedSources];
         private readonly Vector4[] _sourcePositions = new Vector4[FoVLogic.MaxSupportedSources];
+        private readonly Vector4[] _sourceLivePositions = new Vector4[FoVLogic.MaxSupportedSources];
         private readonly Vector4[] _sourceParams = new Vector4[FoVLogic.MaxSupportedSources];
         private RenderTexture _texture;
         private RenderTexture _depthCube;
@@ -60,7 +61,7 @@ namespace TSDynamicFoV.Rendering
         }
 
         public void ObserveSources(RenderTexture depthCube, int boardCounter, int count, string[] ids,
-            Vector4[] positions, Vector4[] parameters)
+            Vector4[] positions, Vector4[] parameters, Vector4[] livePositions = null)
         {
             bool changed = _depthCube != depthCube || _boardCounter != boardCounter ||
                 _sourceCount != count;
@@ -69,12 +70,16 @@ namespace TSDynamicFoV.Rendering
             {
                 Vector4 previous = _sourcePositions[idx];
                 Vector4 current = positions[idx];
+                Vector4 currentLive = livePositions != null ? livePositions[idx] : current;
+                Vector4 previousLive = _sourceIds[idx] == ids?[idx] ? _sourceLivePositions[idx] : currentLive;
                 string id = ids?[idx];
                 changed |= _sourceIds[idx] != id || previous.w != current.w || _sourceParams[idx] != parameters[idx];
-                Vector3 displacement = (Vector3)(current - previous);
-                maxMotionSq = Mathf.Max(maxMotionSq, displacement.sqrMagnitude);
+                Vector3 capturedDelta = (Vector3)(current - previous);
+                Vector3 liveDelta = (Vector3)(currentLive - previousLive);
+                maxMotionSq = Mathf.Max(maxMotionSq, Mathf.Max(capturedDelta.sqrMagnitude, liveDelta.sqrMagnitude));
                 _sourceIds[idx] = id;
                 _sourcePositions[idx] = current;
+                _sourceLivePositions[idx] = currentLive;
                 _sourceParams[idx] = parameters[idx];
             }
             _sourceMotion = Mathf.Sqrt(maxMotionSq);

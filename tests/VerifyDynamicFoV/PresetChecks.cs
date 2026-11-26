@@ -100,6 +100,54 @@ namespace VerifyDynamicFoV
             check(!PresetPacket.TryRead(bomb.ToArray(), board, true, out _, out _), "Inflated size bounded");
             check(!ShadowPreset.IsValidName(" ") && !ShadowPreset.IsValidName("a\nb") && !ShadowPreset.IsValidName("a\uD800") &&
                 !ShadowPreset.IsValidName(new string('x', 29)), "Invalid names rejected");
+
+            // Modless lower-ID co-GM (actor 3) must not block modded co-GM (actor 9) from publishing to players (actor 20).
+            var coGmBoard = Guid.NewGuid();
+            var moddedCoGm = new PresetSession(local.Select(0));
+            var follower = new PresetSession(local.Select(1));
+            int[] gmSet = { 3, 9 };
+            int[] roomSet = { 3, 9, 20 };
+            moddedCoGm.SetRoom(coGmBoard, 9, true, gmSet, roomSet);
+            follower.SetRoom(coGmBoard, 20, false, gmSet, roomSet);
+            check(moddedCoGm.IsPublisher && !moddedCoGm.HasRemote, "Modded co-GM publishes when lower-ID co-GM has no mod");
+            moddedCoGm.Tick(0f, (target, data) =>
+            {
+                if (target == 0) follower.Receive(9, data);
+                return true;
+            });
+            check(follower.HasRemote && follower.Current.Selected == 0, "Player accepts modded co-GM snapshot despite silent lower-ID co-GM");
+
+            // If lower-ID co-GM (actor 3) actually has the mod and publishes, both actor 9 and actor 20 yield to actor 3.
+            byte[] lowerGmSnap = PresetPacket.Encode(coGmBoard, 1, local.Select(2));
+            moddedCoGm.Receive(3, lowerGmSnap);
+            follower.Receive(3, lowerGmSnap);
+            check(!moddedCoGm.IsPublisher && moddedCoGm.HasRemote && moddedCoGm.Current.Selected == 2, "Higher-ID co-GM yields to lower-ID modded GM");
+            check(follower.HasRemote && follower.Current.Selected == 2, "Player switches authority to lower-ID modded GM");
+
+            // Solo GM temporarily toggling Player Mode preserves remote preset for players while GM stays in the room.
+            var previewBoard = Guid.NewGuid();
+            var soloGm = new PresetSession(local.Select(0));
+            var previewPlayer = new PresetSession(local.Select(1));
+            soloGm.SetRoom(previewBoard, 7, true, new[] { 7 }, new[] { 7, 12 });
+            previewPlayer.SetRoom(previewBoard, 12, false, new[] { 7 }, new[] { 7, 12 });
+            soloGm.Tick(0f, (target, data) => { previewPlayer.Receive(7, data); return true; });
+            check(previewPlayer.HasRemote && previewPlayer.Current.Selected == 0, "Player receives GM preset before preview");
+
+            // GM switches to Player Mode (gmActors empty, actor 7 still in roomActors).
+            soloGm.SetRoom(previewBoard, 7, false, Array.Empty<int>(), new[] { 7, 12 });
+            previewPlayer.SetRoom(previewBoard, 12, false, Array.Empty<int>(), new[] { 7, 12 });
+            check(previewPlayer.HasRemote && previewPlayer.Current.Selected == 0, "Player retains GM preset while GM previews in Player Mode");
+
+            // GM returns to GM Mode and selects slot 2 -> player updates cleanly.
+            soloGm.Edit(soloGm.Local.Select(2));
+            soloGm.SetRoom(previewBoard, 7, true, new[] { 7 }, new[] { 7, 12 });
+            previewPlayer.SetRoom(previewBoard, 12, false, new[] { 7 }, new[] { 7, 12 });
+            soloGm.Tick(1f, (target, data) => { previewPlayer.Receive(7, data); return true; });
+            check(previewPlayer.HasRemote && previewPlayer.Current.Selected == 2, "Player receives updated preset when GM exits Player Mode");
+
+            // GM leaves the room -> player restores personal local preset (slot 1).
+            previewPlayer.SetRoom(previewBoard, 12, false, Array.Empty<int>(), new[] { 12 });
+            check(!previewPlayer.HasRemote && previewPlayer.Current.Selected == 1, "Player restores local preset when GM leaves the room");
         }
     }
 }

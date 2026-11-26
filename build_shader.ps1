@@ -28,7 +28,12 @@ $proc = Start-Process -FilePath $UnityExe -ArgumentList @(
     "-projectPath", "`"$UnityProjectDir`"",
     "-executeMethod", "BuildFoVBundle.Build",
     "-logFile", "`"$LogFile`""
-) -Wait -PassThru -NoNewWindow
+) -PassThru -WindowStyle Hidden
+
+if (-not $proc.WaitForExit(180000)) {
+    try { $proc.Kill() } catch { }
+    throw "Unity batchmode shader build timed out after 180 seconds. Check $LogFile"
+}
 
 if ($proc.ExitCode -ne 0) {
     if (Test-Path $LogFile) {

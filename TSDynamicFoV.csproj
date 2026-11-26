@@ -10,7 +10,7 @@
     <Optimize>true</Optimize>
     <DebugType>portable</DebugType>
     <TaleSpireManagedDir Condition="'$(TaleSpireManagedDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\TaleSpire\TaleSpire_Data\Managed</TaleSpireManagedDir>
-    <GaleProfileDir Condition="'$(GaleProfileDir)' == ''">C:\Users\AKMEN\AppData\Roaming\com.kesomannen.gale\talespire\profiles\ModDevMain</GaleProfileDir>
+    <GaleProfileDir Condition="'$(GaleProfileDir)' == ''">$(APPDATA)\com.kesomannen.gale\talespire\profiles\ModDevMain</GaleProfileDir>
   </PropertyGroup>
 
   <ItemGroup>

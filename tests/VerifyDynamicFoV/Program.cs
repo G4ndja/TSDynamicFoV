@@ -6,19 +6,6 @@ using System.Text;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
 
-namespace TSDynamicFoV.Config
-{
-    public enum DragUpdateMode { Smooth, Reduced, OnStop, Immediate, Smooth60Hz }
-
-    public enum VisionSourceMode
-    {
-        Auto = 0,
-        SelectedOnly = 1,
-        OwnedCreatures = 2,
-        ActiveParty = 3
-    }
-}
-
 namespace VerifyDynamicFoV
 {
     internal static class Program
@@ -38,7 +25,6 @@ namespace VerifyDynamicFoV
             TestOwnedPartySelectedModesAndHidden();
             TestMaxSourcesCapAndDedup();
             TestRangeClampingAndHelpers();
-            TestNeedsRecapture();
             TestMovementCapture();
             TestHotkeyRebindHelper();
             TestLoginFormatter();
@@ -194,14 +180,6 @@ namespace VerifyDynamicFoV
             Assert(captures == 60, "60 Hz cadence does not round down to 48 Hz at 144 FPS");
             Assert(FoVLogic.AdvanceMovementCaptureDeadline(deadline, 5, interval) == 5 + interval,
                 "Cadence discards elapsed intervals after idling");
-        }
-
-        private static void TestNeedsRecapture()
-        {
-            Assert(!FoVLogic.NeedsRecapture(1f, 2f, 3f, 1.01f, 2.01f, 3.01f, 42, 42, 30f, 30f), "Sub-threshold micro-jitter should not trigger recapture");
-            Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1.08f, 2f, 3f, 42, 42, 30f, 30f), "Movement > 0.05 tiles should trigger recapture");
-            Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1f, 2f, 3f, 42, 43, 30f, 30f), "Board SyncworthyGameEventsCounter change should trigger recapture");
-            Assert(FoVLogic.NeedsRecapture(1f, 2f, 3f, 1f, 2f, 3f, 42, 42, 30f, 32f), "Capture range change should trigger recapture");
         }
 
         private static void TestHotkeyRebindHelper()

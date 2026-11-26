@@ -5,11 +5,12 @@ using TSDynamicFoV.Net;
 using TSDynamicFoV.Presets;
 using TSDynamicFoV.Rendering;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace TSDynamicFoV.UI
 {
     /// <summary>
-    /// Draggable settings window for TSDynamicFoV.
+    /// Draggable settings window for TSDynamicFoV with uGUI pointer/scroll isolation and clean focus teardown.
     /// </summary>
     public sealed class FoVSettingsWindow : IDisposable
     {
@@ -29,6 +30,7 @@ namespace TSDynamicFoV.UI
         private enum Tab { Presets, Graphics, Controls }
         private Tab _tab;
         private bool _renaming, _focusName;
+        private bool _clearFocusPending;
         private string _nameDraft;
 
         private Rect _windowRect = new Rect(24f, 90f, 440f, 546f);
@@ -37,6 +39,10 @@ namespace TSDynamicFoV.UI
         private bool _stylesInitialized;
         private RebindTarget _rebindingTarget = RebindTarget.None;
         private int _suppressHotkeysUntilFrame = -1;
+        private int _escapedFrame = -1;
+
+        private GameObject _blockerCanvasObj;
+        private RectTransform _blockerRect;
 
         private Texture2D _bgTex;
         private Texture2D _cardTex;
@@ -61,14 +67,22 @@ namespace TSDynamicFoV.UI
             get => _isOpen;
             set
             {
+                if (_isOpen == value)
+                    return;
+
                 _isOpen = value;
                 if (!_isOpen)
                 {
                     _rebindingTarget = RebindTarget.None;
                     _renaming = false;
+                    _focusName = false;
+                    _clearFocusPending = true;
+                    UpdatePointerBlocker(false);
                 }
             }
         }
+
+        public bool SuppressEscape => _isOpen || _escapedFrame == Time.frameCount;
 
         public bool IsCapturingHotkey =>
             (_isOpen && (_rebindingTarget != RebindTarget.None || _renaming)) || Time.frameCount <= _suppressHotkeysUntilFrame;
@@ -82,15 +96,49 @@ namespace TSDynamicFoV.UI
             _onRecaptureRequested = onRecaptureRequested;
         }
 
+        public void OnFocusLost()
+        {
+            _rebindingTarget = RebindTarget.None;
+        }
+
         public void Draw()
         {
             if (!_isOpen)
+            {
+                if (_clearFocusPending)
+                {
+                    ClearGuiFocus();
+                    _clearFocusPending = false;
+                }
+                UpdatePointerBlocker(false);
                 return;
+            }
 
             EnsureStyles();
             ProcessHotkeyCapture();
 
-            if (_presets.HasRemote) _renaming = false;
+            if (_presets.HasRemote && _renaming)
+            {
+                _renaming = false;
+                ClearGuiFocus();
+            }
+
+            Event currentEvent = Event.current;
+            if (currentEvent != null &&
+                currentEvent.type == EventType.KeyDown &&
+                currentEvent.keyCode == KeyCode.Escape &&
+                _rebindingTarget == RebindTarget.None &&
+                !_renaming &&
+                _escapedFrame != Time.frameCount)
+            {
+                _escapedFrame = Time.frameCount;
+                _suppressHotkeysUntilFrame = Time.frameCount + 1;
+                IsOpen = false;
+                ClearGuiFocus();
+                currentEvent.Use();
+                return;
+            }
+
             _windowRect.width = Mathf.Min(440f, Mathf.Max(300f, Screen.width - 20f));
             _windowRect.height = Mathf.Min(546f, Mathf.Max(260f, Screen.height - 30f));
             float maxX = Mathf.Max(20f, Screen.width - _windowRect.width - 10f);
@@ -99,6 +147,57 @@ namespace TSDynamicFoV.UI
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
 
             _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
+            UpdatePointerBlocker(true);
+        }
+
+        private static void ClearGuiFocus()
+        {
+            GUI.FocusControl(null);
+            GUIUtility.keyboardControl = 0;
+        }
+
+        private void UpdatePointerBlocker(bool active)
+        {
+            if (!active)
+            {
+                if (_blockerCanvasObj != null && _blockerCanvasObj.activeSelf)
+                    _blockerCanvasObj.SetActive(false);
+                return;
+            }
+
+            if (_blockerCanvasObj == null)
+            {
+                _blockerCanvasObj = new GameObject("TSDynamicFoV_WindowBlocker")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                UnityEngine.Object.DontDestroyOnLoad(_blockerCanvasObj);
+
+                var canvas = _blockerCanvasObj.AddComponent<Canvas>();
+                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                canvas.sortingOrder = 30000;
+                _blockerCanvasObj.AddComponent<GraphicRaycaster>();
+
+                var panelObj = new GameObject("BlockerRect")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                panelObj.transform.SetParent(_blockerCanvasObj.transform, false);
+                _blockerRect = panelObj.AddComponent<RectTransform>();
+                _blockerRect.anchorMin = Vector2.zero;
+                _blockerRect.anchorMax = Vector2.zero;
+                _blockerRect.pivot = new Vector2(0f, 1f);
+
+                var image = panelObj.AddComponent<Image>();
+                image.color = Color.clear;
+                image.raycastTarget = true;
+            }
+
+            if (!_blockerCanvasObj.activeSelf)
+                _blockerCanvasObj.SetActive(true);
+
+            _blockerRect.anchoredPosition = new Vector2(_windowRect.x, Screen.height - _windowRect.y);
+            _blockerRect.sizeDelta = new Vector2(_windowRect.width, _windowRect.height);
         }
 
         private void ProcessHotkeyCapture()
@@ -129,6 +228,7 @@ namespace TSDynamicFoV.UI
             if (cancelled)
             {
                 _rebindingTarget = RebindTarget.None;
+                _escapedFrame = Time.frameCount;
                 _suppressHotkeysUntilFrame = Time.frameCount + 1;
                 e.Use();
                 return;
@@ -184,7 +284,11 @@ namespace TSDynamicFoV.UI
             GUILayout.FlexibleSpace();
             GUILayout.Label($"v{Plugin.PluginVersion}", _mutedStyle);
             if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(30f), GUILayout.Height(24f)))
+            {
                 IsOpen = false;
+                ClearGuiFocus();
+                return;
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
@@ -235,7 +339,7 @@ namespace TSDynamicFoV.UI
                 _scrollPos = Vector2.zero;
                 _renaming = false;
                 _rebindingTarget = RebindTarget.None;
-                GUI.FocusControl(null);
+                ClearGuiFocus();
             }
         }
 
@@ -260,7 +364,7 @@ namespace TSDynamicFoV.UI
                     {
                         _renaming = false;
                         _editPresets(library.Select(i));
-                        GUI.FocusControl(null);
+                        ClearGuiFocus();
                     }
                 }
                 else
@@ -322,7 +426,12 @@ namespace TSDynamicFoV.UI
             }
             string name = _nameDraft.Trim();
             bool valid = ShadowPreset.IsValidName(name);
-            if ((enter || escape) && Event.current.type != EventType.Used) Event.current.Use();
+            if ((enter || escape) && Event.current.type != EventType.Used)
+            {
+                if (escape)
+                    _escapedFrame = Time.frameCount;
+                Event.current.Use();
+            }
             bool enabled = GUI.enabled;
             GUI.enabled = enabled && valid;
             bool save = GUILayout.Button("Сохранить", _buttonStyle, GUILayout.ExpandWidth(false)) || (valid && enter);
@@ -336,7 +445,7 @@ namespace TSDynamicFoV.UI
             }
             if (save || cancel)
             {
-                GUI.FocusControl(null);
+                ClearGuiFocus();
                 _renaming = false;
                 _suppressHotkeysUntilFrame = Time.frameCount + 1;
             }
@@ -408,28 +517,40 @@ namespace TSDynamicFoV.UI
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);
-            _settings.GmPreviewSelected.Value = GUILayout.Toggle(
-                _settings.GmPreviewSelected.Value,
+            bool currentGmPreview = _settings.GmPreviewSelected.Value;
+            bool nextGmPreview = GUILayout.Toggle(
+                currentGmPreview,
                 " Превью в режиме ГМ (по выбранной мини)");
+            if (nextGmPreview != currentGmPreview)
+                _settings.GmPreviewSelected.Value = nextGmPreview;
 
             float defRange = _settings.DefaultVisionRangeTiles.Value;
             int feet = Mathf.RoundToInt(defRange * 5f);
-            _settings.DefaultVisionRangeTiles.Value = DrawSliderRow(
+            float nextDefRange = DrawSliderRow(
                 $"Дальность зрения: {defRange:0.#} тайл. ({feet} фт)",
                 defRange,
                 4f,
                 60f,
                 0.5f);
+            if (Mathf.Abs(nextDefRange - defRange) > 0.0001f)
+            {
+                _settings.DefaultVisionRangeTiles.Value = nextDefRange;
+                if (_settings.CaptureRangeTiles.Value < nextDefRange)
+                    _settings.CaptureRangeTiles.Value = Mathf.Clamp(nextDefRange, 10f, 60f);
+            }
 
             if (UsesVisionLimit)
                 GUILayout.Label("Toggle Vision Limit активен для источника. Используется дальность миниатюры.", _mutedStyle);
 
-            _settings.RangeFadeTiles.Value = DrawSliderRow(
-                $"Затухание границы: {_settings.RangeFadeTiles.Value:0.0} тайл.",
-                _settings.RangeFadeTiles.Value,
+            float fadeRange = _settings.RangeFadeTiles.Value;
+            float nextFadeRange = DrawSliderRow(
+                $"Затухание границы: {fadeRange:0.0} тайл.",
+                fadeRange,
                 0.2f,
                 10f,
                 0.1f);
+            if (Mathf.Abs(nextFadeRange - fadeRange) > 0.0001f)
+                _settings.RangeFadeTiles.Value = nextFadeRange;
 
             GUILayout.EndVertical();
         }
@@ -475,13 +596,13 @@ namespace TSDynamicFoV.UI
 
         private void DrawModeButton(string label, VisionSourceMode mode, VisionSourceMode current)
         {
-            if (GUILayout.Button(label, mode == current ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button(label, mode == current ? _activeButtonStyle : _buttonStyle) && mode != current)
                 _settings.SourceMode.Value = mode;
         }
 
         private void DrawPcfButton(string label, PcfQuality quality, PcfQuality current)
         {
-            if (GUILayout.Button(label, quality == current ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button(label, quality == current ? _activeButtonStyle : _buttonStyle) && quality != current)
                 _settings.PcfQualityMode.Value = quality;
         }
 
@@ -493,23 +614,25 @@ namespace TSDynamicFoV.UI
             GUILayout.BeginHorizontal();
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && supportsHalf;
-            if (GUILayout.Button("Низкое · 50%", supportsHalf && current == PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button("Низкое · 50%", supportsHalf && current == PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
+                current != PcssRenderResolution.Half)
                 _settings.PcssResolution.Value = PcssRenderResolution.Half;
             GUI.enabled = wasEnabled;
-            if (GUILayout.Button("Высокое · 100%", !supportsHalf || current != PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button("Высокое · 100%", !supportsHalf || current != PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
+                current != PcssRenderResolution.Full)
                 _settings.PcssResolution.Value = PcssRenderResolution.Full;
             GUILayout.EndHorizontal();
         }
 
         private void DrawDragModeButton(string label, DragUpdateMode mode, DragUpdateMode current)
         {
-            if (GUILayout.Button(label, mode == current ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button(label, mode == current ? _activeButtonStyle : _buttonStyle) && mode != current)
                 _settings.DragMode.Value = mode;
         }
 
         private void DrawResolutionButton(string label, CubemapResolutionOption res, CubemapResolutionOption current)
         {
-            if (GUILayout.Button(label, res == current ? _activeButtonStyle : _buttonStyle))
+            if (GUILayout.Button(label, res == current ? _activeButtonStyle : _buttonStyle) && res != current)
                 _settings.CubemapResolution.Value = res;
         }
 
@@ -617,6 +740,13 @@ namespace TSDynamicFoV.UI
 
         public void Dispose()
         {
+            if (_blockerCanvasObj != null)
+            {
+                UnityEngine.Object.Destroy(_blockerCanvasObj);
+                _blockerCanvasObj = null;
+                _blockerRect = null;
+            }
+
             DestroyTex(ref _bgTex);
             DestroyTex(ref _cardTex);
             DestroyTex(ref _accentTex);

@@ -160,6 +160,8 @@ namespace TSDynamicFoV.TaleSpire
             Vector3 eye = ComputeEyeWorldPosition(asset, eyeHeightOffset);
             if (!CreatureIds.TryGetValue(id.Value, out string textId))
             {
+                if (CreatureIds.Count >= 1024)
+                    CreatureIds.Clear();
                 textId = id.Value.ToString();
                 CreatureIds.Add(id.Value, textId);
             }
@@ -201,6 +203,16 @@ namespace TSDynamicFoV.TaleSpire
         private static Vector3 ComputeEyeWorldPosition(CreatureBoardAsset asset, float eyeHeightOffset)
         {
             Vector3 basePos = asset.transform.position;
+            float scale = 1f;
+            try
+            {
+                scale = Mathf.Max(0.25f, asset.Scale);
+            }
+            catch
+            {
+                scale = 1f;
+            }
+
             Transform hookHead = null;
             try
             {
@@ -213,18 +225,20 @@ namespace TSDynamicFoV.TaleSpire
 
             if (hookHead != null)
             {
-                float y = hookHead.position.y + eyeHeightOffset;
-                return new Vector3(basePos.x, y, basePos.z);
-            }
+                Vector3 headPos = hookHead.position;
+                float y = headPos.y + eyeHeightOffset;
+                // Keep 1x1 minis centered on their base so idle animations cannot poke the eye
+                // inside an adjacent wall, while letting 2x2+ creatures follow their head offset
+                // within their safe base footprint.
+                float maxHorizontalOffset = Mathf.Max(0f, (scale - 1f) * 0.35f);
+                if (maxHorizontalOffset > 0f)
+                {
+                    Vector2 horizontal = new Vector2(headPos.x - basePos.x, headPos.z - basePos.z);
+                    horizontal = Vector2.ClampMagnitude(horizontal, maxHorizontalOffset);
+                    return new Vector3(basePos.x + horizontal.x, y, basePos.z + horizontal.y);
+                }
 
-            float scale = 1f;
-            try
-            {
-                scale = Mathf.Max(0.25f, asset.Scale);
-            }
-            catch
-            {
-                scale = 1f;
+                return new Vector3(basePos.x, y, basePos.z);
             }
 
             return basePos + Vector3.up * (1.25f * scale + eyeHeightOffset);
@@ -234,9 +248,6 @@ namespace TSDynamicFoV.TaleSpire
         {
             try
             {
-                if (GUIUtility.keyboardControl != 0)
-                    return true;
-
                 EventSystem current = EventSystem.current;
                 if (current == null)
                     return false;

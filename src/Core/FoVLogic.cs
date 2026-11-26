@@ -216,32 +216,6 @@ namespace TSDynamicFoV.Core
             }
         }
 
-        public static bool NeedsRecapture(
-            float oldX,
-            float oldY,
-            float oldZ,
-            float newX,
-            float newY,
-            float newZ,
-            int oldBoardCounter,
-            int newBoardCounter,
-            float oldCaptureRange,
-            float newCaptureRange,
-            float moveThresholdSq = 0.0025f)
-        {
-            if (oldBoardCounter != newBoardCounter)
-                return true;
-
-            if (Math.Abs(oldCaptureRange - newCaptureRange) > 0.01f)
-                return true;
-
-            float dx = newX - oldX;
-            float dy = newY - oldY;
-            float dz = newZ - oldZ;
-            float distSq = dx * dx + dy * dy + dz * dz;
-            return distSq > moveThresholdSq;
-        }
-
         public static float ComputeEffectiveCaptureRange(float configuredCaptureRange, float maxActiveSourceRange)
         {
             return Math.Clamp(maxActiveSourceRange + 2f, 10f, Math.Clamp(configuredCaptureRange, 10f, 60f));

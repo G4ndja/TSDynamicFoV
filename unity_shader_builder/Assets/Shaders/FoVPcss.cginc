@@ -38,7 +38,9 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     float correctionLimit = max(2.0 * pixelWidth, distance *
         lerp(0.08, 0.55, ground * smoothstep(0.05, 0.35, planeHeight)));
 
-    float wideRadius = ceil(lerp(3.0, 6.0, saturate((_FoVPcssSourceRadius - 0.10) / 0.40)));
+    float resScale = clamp(_FoVCubeSize / 512.0, 0.5, 2.0);
+    float wideRadius = max(3.0, ceil(lerp(3.0, 6.0, saturate((_FoVPcssSourceRadius - 0.10) / 0.40)) * resScale));
+    float midRadius = clamp(ceil(wideRadius * 0.5), 2.0, wideRadius - 1.0);
     // Oblique rays can hit the receiving plane many tiles closer than the center
     // pixel. Confirm such a hit in plane-normal units before treating it as a blocker.
     float planeTolerance = min(0.04, 0.018 + _FoVDepthBias * 0.03);
@@ -61,7 +63,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
         // across the row and keep the original contiguous sample support.
         float2 y = float2(0, 1) + originOffset.y + 2.0 * row;
         float2 wyNear = max(0.0, 1.0 - abs(y));
-        float2 wyMid = max(0.0, 3.0 - abs(y));
+        float2 wyMid = max(0.0, midRadius - abs(y));
         float2 wyWide = max(0.0, wideRadius - abs(y));
         float2 sy = (first.y + 2.0 * row + float2(0.5, 1.5)) * stepSize - 1.0;
         [loop]
@@ -107,7 +109,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
             }
             float2 dx = abs(float2(0, 1) + originOffset.x + 2.0 * col);
             float2 wxNear = max(0.0, 1.0 - dx);
-            float2 wxMid = max(0.0, 3.0 - dx);
+            float2 wxMid = max(0.0, midRadius - dx);
             float2 wxWide = max(0.0, wideRadius - dx);
             float4 nearWeight = wxNear.xyxy * wyNear.xxyy;
             float4 midWeight = wxMid.xyxy * wyMid.xxyy;
@@ -140,15 +142,17 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
 
     float gapRatio = max(0.0, radialLimit * coverage.z / max(1e-6, depthSum) - 1.0);
     float radius = 1.0 + _FoVPcssSourceRadius * gapRatio / max(pixelWidth, 1e-5);
+    float midNorm = midRadius * midRadius;
     float wideNorm = wideRadius * wideRadius;
     // When the central rays confirm a real blocker, rejected plane hits have
     // unknown visibility behind the surface. They must not dilute solid shadows.
     float centerEvidence = coverage.x / max(0.001, 1.0 - rejectedCoverage.x);
     float confidence = smoothstep(0.65, 0.98, centerEvidence) * smoothstep(0.015, 0.10, coverage.x);
-    float3 weight = float3(1.0, 81.0, wideNorm * wideNorm);
+    float3 weight = float3(1.0, midNorm * midNorm, wideNorm * wideNorm);
     float3 occlusionAtRadius = saturate(coverage / max(0.001, weight - confidence * rejectedCoverage));
-    float occlusion = lerp(occlusionAtRadius.x, occlusionAtRadius.y, saturate((radius - 1.0) * 0.5));
+    float occlusion = lerp(occlusionAtRadius.x, occlusionAtRadius.y,
+                           saturate((radius - 1.0) / max(1.0, midRadius - 1.0)));
     occlusion = lerp(occlusion, occlusionAtRadius.z,
-                     saturate((radius - 3.0) / max(1.0, wideRadius - 3.0)));
+                     saturate((radius - midRadius) / max(1.0, wideRadius - midRadius)));
     return saturate(1.0 - occlusion);
 }

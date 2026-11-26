@@ -2,7 +2,7 @@ param(
     [string]$Configuration = "Release",
     [string]$GameSlug = "talespire",
     [string]$ProfileName = "ModDevMain",
-    [string]$GaleProfileDir = "C:\Users\AKMEN\AppData\Roaming\com.kesomannen.gale\talespire\profiles\ModDevMain",
+    [string]$GaleProfileDir = (Join-Path $env:APPDATA "com.kesomannen.gale\talespire\profiles\ModDevMain"),
     [string]$GaleExe = "C:\Program Files\Gale\gale.exe",
     [switch]$RebuildShader,
     [switch]$Launch
@@ -42,6 +42,7 @@ if (!(Test-Path $DllPath)) {
     throw "Built DLL not found at $DllPath"
 }
 $BuiltDllLength = (Get-Item $DllPath).Length
+$BuiltDllHash = (Get-FileHash -LiteralPath $DllPath -Algorithm SHA256).Hash
 
 $GalePluginsDir = Join-Path $GaleProfileDir "BepInEx\plugins"
 $LegacyPluginDir = Join-Path $GalePluginsDir $PackageFolderName
@@ -89,7 +90,7 @@ function Test-GaleInstalledMod {
         [string]$DllFile,
         [string]$ModDir,
         [string]$ExpectedVersion,
-        [long]$ExpectedDllLength,
+        [string]$ExpectedDllHash,
         [switch]$RequireFreshOrExited,
         [datetime]$SinceUtc,
         [System.Diagnostics.Process]$Process
@@ -102,7 +103,8 @@ function Test-GaleInstalledMod {
     try {
         $m = Get-Content $ManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
         $dllItem = Get-Item $DllFile
-        if ($m.version_number -ne $ExpectedVersion -or $dllItem.Length -ne $ExpectedDllLength) {
+        $actualHash = (Get-FileHash -LiteralPath $DllFile -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($m.version_number -ne $ExpectedVersion -or $actualHash -ne $ExpectedDllHash) {
             return $false
         }
 
@@ -146,7 +148,7 @@ if (-not $galeAlreadyRunning) {
     }
 
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllLength $BuiltDllLength) {
+        if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllHash $BuiltDllHash) {
             $verified = $true
             break
         }
@@ -156,7 +158,7 @@ if (-not $galeAlreadyRunning) {
 else {
     try {
         for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllLength $BuiltDllLength -RequireFreshOrExited -SinceUtc $importStartUtc -Process $proc) {
+            if (Test-GaleInstalledMod -ManifestFile $InstalledManifest -DllFile $InstalledDll -ModDir $InstalledModDir -ExpectedVersion $Version -ExpectedDllHash $BuiltDllHash -RequireFreshOrExited -SinceUtc $importStartUtc -Process $proc) {
                 $verified = $true
                 Start-Sleep -Milliseconds 500
                 break

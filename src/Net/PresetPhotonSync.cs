@@ -61,9 +61,12 @@ namespace TSDynamicFoV.Net
 
         public void Dispose()
         {
-            _channel?.Dispose();
-            _channel = null;
-            _session.SetRoom(Guid.Empty, 0, 0);
+            try { _channel?.Dispose(); }
+            finally
+            {
+                _channel = null;
+                _session.SetRoom(Guid.Empty, 0, false, null, null);
+            }
         }
 
         private sealed class RoomChannel : IDisposable
@@ -71,10 +74,12 @@ namespace TSDynamicFoV.Net
             private readonly PresetSession _session;
             private readonly ManualLogSource _log;
             private readonly Queue<(int sender, byte[] data)> _inbox = new Queue<(int, byte[])>();
+            private readonly HashSet<int> _gmActors = new HashSet<int>();
+            private readonly HashSet<int> _roomActors = new HashSet<int>();
             private readonly Func<int, byte[], bool> _send;
             private float _nextRosterCheck;
             private Guid _board;
-            private int _localActor, _authority;
+            private int _localActor;
             private bool _localGm;
 
             public RoomChannel(PresetSession session, ManualLogSource log)
@@ -107,24 +112,35 @@ namespace TSDynamicFoV.Net
                     _localActor = localActor;
                     _localGm = gm;
                     _nextRosterCheck = now + 0.5f;
-                    _authority = gm ? localActor : 0;
+                    _gmActors.Clear();
+                    _roomActors.Clear();
+                    if (localActor > 0)
+                    {
+                        _roomActors.Add(localActor);
+                        if (gm) _gmActors.Add(localActor);
+                    }
                     foreach (var player in PhotonNetwork.otherPlayers)
                     {
-                        if (player == null || player.IsInactive || (_authority != 0 && player.ID >= _authority)) continue;
+                        if (player == null || player.IsInactive || player.ID <= 0) continue;
+                        _roomActors.Add(player.ID);
                         if (BoardSessionManager.PhotonIdToClientGuid.TryGetValue(player.ID, out var client) &&
                             BoardSessionManager.ClientsModes.TryGetValue(client, out var mode) && mode == ClientMode.GameMaster)
-                            _authority = player.ID;
+                            _gmActors.Add(player.ID);
                     }
-                    _session.SetRoom(board, localActor, _authority);
+                    _session.SetRoom(board, localActor, gm, _gmActors, _roomActors);
                 }
                 if (incoming)
                 {
-                    lock (_inbox)
-                        while (_inbox.Count > 0)
+                    for (int i = 0; i < 64; ++i)
+                    {
+                        (int sender, byte[] data) packet;
+                        lock (_inbox)
                         {
-                            var packet = _inbox.Dequeue();
-                            _session.Receive(packet.sender, packet.data);
+                            if (_inbox.Count == 0) break;
+                            packet = _inbox.Dequeue();
                         }
+                        _session.Receive(packet.sender, packet.data);
+                    }
                 }
                 _session.Tick(now, _send);
             }

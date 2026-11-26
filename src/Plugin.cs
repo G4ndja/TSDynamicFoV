@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BepInEx;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using TSDynamicFoV.Config;
 using TSDynamicFoV.Core;
@@ -14,11 +15,12 @@ using UnityEngine;
 namespace TSDynamicFoV
 {
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    [DefaultExecutionOrder(1000)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.1.4";
+        public const string PluginVersion = "1.1.5";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -27,14 +29,17 @@ namespace TSDynamicFoV
         private PresetStore _presetStore;
         private PresetSession _presets;
         private PresetPhotonSync _presetSync;
-        private float _savePresetsAt = -1f;
+        private float _saveConfigAt = -1f;
+        private bool _presetsDirty;
         private FoVShaderLoader _shaderLoader;
         private CubemapCaptureService _captureService;
         private ScreenSpaceFoVRenderer _renderer;
         private FoVSettingsWindow _settingsWindow;
+        private MenuEscapeGuard _escapeGuard;
 
         private BoardPresentation _subscribedBoardPresentation;
         private bool _shaderReady;
+        private bool _wasTargetEnabled;
         private float _currentWeight;
 
         public static Plugin Instance { get; private set; }
@@ -49,13 +54,20 @@ namespace TSDynamicFoV
             _settings = new FoVSettings(Config);
             _presetStore = new PresetStore(Config);
             _presets = new PresetSession(_presetStore.Load());
+
+            // Debounce disk writes so dragging sliders in OnGUI never blocks on synchronous I/O.
+            Config.SaveOnConfigSet = false;
+            Config.SettingChanged += OnConfigSettingChanged;
+
             _presetSync = new PresetPhotonSync(_presets, Logger);
 
             _shaderLoader = new FoVShaderLoader();
             OccluderCaptureMeshes.Initialize(Logger);
+            InteractiveZoneTracker.Initialize(Logger);
             _captureService = new CubemapCaptureService();
             _renderer = new ScreenSpaceFoVRenderer();
             _settingsWindow = new FoVSettingsWindow(_settings, _presets, EditPresets, InvalidateCapture);
+            _escapeGuard = new MenuEscapeGuard(() => _settingsWindow?.SuppressEscape == true, Logger);
 
             if (_shaderLoader.Load(Logger))
                 _shaderReady = _renderer.Initialize(_shaderLoader.FoVShader);
@@ -67,16 +79,18 @@ namespace TSDynamicFoV
             Logger.LogInfo($"{PluginName} v{PluginVersion} initialized (shader={_shaderLoader.StatusMessage}).");
         }
 
-        private void Update()
+        private void LateUpdate()
         {
             float now = Time.unscaledTime;
             _presetSync.Tick(now);
-            if (_savePresetsAt >= 0 && now >= _savePresetsAt) SavePresets();
+            if (_saveConfigAt >= 0f && now >= _saveConfigAt)
+                FlushConfigToDisk();
             HandleHotkeys();
 
             if (!_shaderReady)
             {
                 _currentWeight = 0f;
+                _wasTargetEnabled = false;
                 _renderer?.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
                 _settingsWindow.UsesVisionLimit = false;
                 return;
@@ -86,6 +100,7 @@ namespace TSDynamicFoV
             if (!boardReady)
             {
                 _currentWeight = 0f;
+                _wasTargetEnabled = false;
                 _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
                 _settingsWindow.UsesVisionLimit = false;
                 return;
@@ -114,6 +129,10 @@ namespace TSDynamicFoV
 
             bool hasActiveSources = _activeSources.Count > 0;
             bool targetEnabled = _settings.Enabled.Value && hasActiveSources;
+            if (targetEnabled && !_wasTargetEnabled)
+                InvalidateCapture();
+            _wasTargetEnabled = targetEnabled;
+
             float targetWeight = targetEnabled ? 1f : 0f;
             _currentWeight = Mathf.MoveTowards(_currentWeight, targetWeight, Time.unscaledDeltaTime * _settings.ClampedFadeSpeed);
 
@@ -146,32 +165,52 @@ namespace TSDynamicFoV
                 _settings,
                 _presets.Current.Active,
                 boardSyncCounter,
-                _captureService.PackedSourceIds);
+                _captureService.PackedSourceIds,
+                _captureService.PackedLivePos);
+        }
+
+        private void OnConfigSettingChanged(object sender, SettingChangedEventArgs e)
+        {
+            _saveConfigAt = Time.unscaledTime + 0.4f;
         }
 
         private void EditPresets(PresetLibrary library)
         {
             if (_presets.Edit(library))
-                _savePresetsAt = Time.unscaledTime + 0.4f;
+            {
+                _presetsDirty = true;
+                _saveConfigAt = Time.unscaledTime + 0.4f;
+            }
         }
 
-        private void SavePresets()
+        private void FlushConfigToDisk()
         {
             try
             {
-                _presetStore.Save(_presets.Local);
-                _savePresetsAt = -1f;
+                if (_presetsDirty)
+                {
+                    _presetStore.Apply(_presets.Local);
+                    _presetsDirty = false;
+                }
+                Config.Save();
+                _saveConfigAt = -1f;
             }
             catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
             {
-                Logger.LogWarning("Could not save FoV presets: " + ex.Message);
-                _savePresetsAt = Time.unscaledTime + 10f;
+                Logger.LogWarning("Could not save FoV configuration: " + ex.Message);
+                _saveConfigAt = Time.unscaledTime + 10f;
             }
         }
 
         private void OnGUI()
         {
             _settingsWindow?.Draw();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!hasFocus)
+                _settingsWindow?.OnFocusLost();
         }
 
         private void HandleHotkeys()
@@ -195,9 +234,11 @@ namespace TSDynamicFoV
         {
             _presetSync?.Dispose();
             _captureService?.ResetBoardCache();
+            InteractiveZoneTracker.Clear();
             OccluderCaptureMeshes.Clear();
             TaleSpireVisionBridge.ClearCaches();
             _renderer?.InvalidateHistory();
+            _wasTargetEnabled = false;
             RefreshBoardPresentationHook();
         }
 
@@ -273,11 +314,15 @@ namespace TSDynamicFoV
                 _subscribedBoardPresentation = null;
             }
 
+            Config.SettingChanged -= OnConfigSettingChanged;
             _presetSync?.Dispose();
-            if (_savePresetsAt >= 0) SavePresets();
+            if (_saveConfigAt >= 0f || _presetsDirty)
+                FlushConfigToDisk();
+            _escapeGuard?.Dispose();
             _settingsWindow?.Dispose();
             _renderer?.Dispose();
             _captureService?.Dispose();
+            InteractiveZoneTracker.Shutdown();
             OccluderCaptureMeshes.Shutdown();
             _shaderLoader?.Dispose();
             InjectionFlagHelper.Shutdown();

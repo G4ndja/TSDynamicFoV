@@ -24,6 +24,7 @@ namespace TSDynamicFoV.Rendering
         private static readonly int SourceCountId = Shader.PropertyToID("_FoVSourceCount");
         private static readonly int SourcePosRangeId = Shader.PropertyToID("_FoVSourcePosRange");
         private static readonly int SourceParamsId = Shader.PropertyToID("_FoVSourceParams");
+        private static readonly int SourceLivePosId = Shader.PropertyToID("_FoVSourceLivePos");
         private static readonly int EnabledWeightId = Shader.PropertyToID("_FoVEnabledWeight");
         private static readonly int ShadowStyleId = Shader.PropertyToID("_FoVShadowStyle");
         private static readonly int DepthBiasId = Shader.PropertyToID("_FoVDepthBias");
@@ -83,7 +84,8 @@ namespace TSDynamicFoV.Rendering
             FoVSettings settings,
             ShadowPreset preset = null,
             int boardCounter = 0,
-            string[] sourceIds = null)
+            string[] sourceIds = null,
+            Vector4[] livePos = null)
         {
             if (!shouldRender ||
                 camera == null ||
@@ -113,7 +115,7 @@ namespace TSDynamicFoV.Rendering
 
             if (_history.Active)
             {
-                _history.ObserveSources(depthCube, boardCounter, sourceCount, sourceIds, posRange, sourceParams);
+                _history.ObserveSources(depthCube, boardCounter, sourceCount, sourceIds, posRange, sourceParams, livePos);
             }
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
@@ -126,12 +128,14 @@ namespace TSDynamicFoV.Rendering
                     _material.EnableKeyword("FOV_SINGLE_CUBE");
                 else
                     _material.DisableKeyword("FOV_SINGLE_CUBE");
+                _material.SetTexture(singleCube ? CubeArrayId : CubeId, null);
                 _singleCubeEnabled = singleCube;
             }
             _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
             _material.SetInt(SourceCountId, sourceCount);
             _material.SetVectorArray(SourcePosRangeId, posRange);
             _material.SetVectorArray(SourceParamsId, sourceParams);
+            _material.SetVectorArray(SourceLivePosId, livePos ?? posRange);
             _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
             _material.SetVector(ShadowStyleId, new Vector4(preset.Darkness * 0.01f, preset.Desaturation * 0.01f, preset.CoolTint * 0.01f, 0));
             _material.SetFloat(DepthBiasId, FoVSettings.DepthBias);

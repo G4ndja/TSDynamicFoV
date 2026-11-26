@@ -2,11 +2,13 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net7.0</TargetFramework>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\Config\FoVEnums.cs" Link="FoVEnums.cs" />
     <Compile Include="..\..\src\Presets\ShadowPresets.cs" Link="ShadowPresets.cs" />
     <Compile Include="..\..\src\Net\PresetPacket.cs" Link="PresetPacket.cs" />
     <Compile Include="..\..\src\Net\PresetSession.cs" Link="PresetSession.cs" />

@@ -37,6 +37,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             int _FoVSourceCount;
             float4 _FoVSourcePosRange[MAX_FOV_SOURCES];
             float4 _FoVSourceParams[MAX_FOV_SOURCES];
+            float4 _FoVSourceLivePos[MAX_FOV_SOURCES];
 
             float _FoVEnabledWeight;
             // Percentages from the active local or GM preset (darkness, saturation loss, cool tint).
@@ -325,8 +326,10 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
                     float4 posRange = _FoVSourcePosRange[idx];
                     float4 srcParams = _FoVSourceParams[idx];
+                    float4 livePos = _FoVSourceLivePos[idx];
 
                     float3 eyePos = posRange.xyz;
+                    float3 selfCenter = livePos.w > 0.5 ? livePos.xyz : eyePos;
                     float maxRange = max(0.5, posRange.w);
                     float slice = srcParams.x;
                     float rangeFade = max(0.05, srcParams.y);
@@ -336,20 +339,26 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                     if (weight <= 0.001)
                         continue;
 
+                    if (selfRadius > 0.0)
+                    {
+                        float liveDist = length(worldPos - selfCenter);
+                        if (liveDist <= selfRadius)
+                        {
+                            float liveRangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, liveDist);
+                            combinedVis = max(combinedVis, liveRangeVis * weight);
+                            if (combinedVis >= 0.999)
+                                break;
+                            if (livePos.w <= 0.5)
+                                continue;
+                        }
+                    }
+
                     float3 delta = worldPos - eyePos;
                     float dist = length(delta);
 
                     float rangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, dist);
                     if (rangeVis <= 0.001)
                         continue;
-
-                    if (dist <= selfRadius)
-                    {
-                        combinedVis = max(combinedVis, rangeVis * weight);
-                        if (combinedVis >= 0.999)
-                            break;
-                        continue;
-                    }
 
                     #if defined(FOV_PCSS)
                     float losVis = PcssVisibility(delta, dist, slice, receiverNormal);
