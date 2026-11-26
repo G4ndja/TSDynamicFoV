@@ -56,6 +56,50 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
     float farSq = radialLimit * radialLimit;
     float solidDepth = max(0.0, radialLimit - correctionLimit - feather);
     float solidSq = solidDepth * solidDepth;
+
+    // Lossless 8x8 coarse min-max-height cubemap early-out: skips the full Gather grid on open lit
+    // floors/walls and solid wall/floor shadows when the footprint stays inside a single cube face.
+    if (_FoVCoarseSize > 0.0 && all(first >= 0.0) && all(first + 2.0 * wideRadius - 1.0 < _FoVCubeSize))
+    {
+        int2 cMin = int2(floor(first * 0.125));
+        int2 cMax = int2(floor((first + 2.0 * wideRadius - 1.0) * 0.125));
+        float coarseStep = 2.0 / _FoVCoarseSize;
+        float globalMin = 1e30;
+        float globalMax = 0.0;
+        float maxActiveHitY = -1e30;
+        [loop]
+        for (int cy = cMin.y; cy <= cMax.y; ++cy)
+        {
+            float csy = (cy + 0.5) * coarseStep - 1.0;
+            [loop]
+            for (int cx = cMin.x; cx <= cMax.x; ++cx)
+            {
+                float csx = (cx + 0.5) * coarseStep - 1.0;
+                float3 mm = SAMPLE_FOV_COARSE(n + u * csx + v * csy, slice);
+                globalMin = min(globalMin, mm.x);
+                globalMax = max(globalMax, mm.y);
+                if (mm.x < farSq)
+                    maxActiveHitY = max(maxActiveHitY, mm.z);
+            }
+        }
+        if (globalMin >= farSq)
+            return 1.0;
+        if (floorWeight >= 0.9999 && maxActiveHitY - delta.y <= 0.065)
+            return 1.0;
+        if (solidDepth > 0.0 && globalMax <= solidSq && planeConfidence <= 0.0)
+        {
+            if (floorWeight <= 0.0)
+                return 0.0;
+            float sxMin = (first.x + 0.5) * stepSize - 1.0;
+            float sxMax = (first.x + 2.0 * wideRadius - 0.5) * stepSize - 1.0;
+            float syMin = (first.y + 0.5) * stepSize - 1.0;
+            float syMax = (first.y + 2.0 * wideRadius - 0.5) * stepSize - 1.0;
+            float minRayY = n.y + min(u.y * sxMin, u.y * sxMax) + min(v.y * syMin, v.y * syMax);
+            if (sqrt(max(0.0, globalMax)) * min(0.0, minRayY) - delta.y >= 0.085)
+                return 0.0;
+        }
+    }
+
     [loop]
     for (int row = 0; row < (int)wideRadius; ++row)
     {
@@ -71,7 +115,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
         {
             float2 cell = first + 2.0 * float2(col, row);
             float2 sx = (cell.x + float2(0.5, 1.5)) * stepSize - 1.0;
-            float4 raw, cosine, vertical;
+            float4 raw = 0.0, cosine = 0.0, vertical = 0.0;
             #if defined(SHADER_API_D3D11)
             if (all(cell >= 0.0) && all(cell + 1.0 < _FoVCubeSize))
             {
@@ -99,7 +143,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float3 receiverN
             float4 depth = sqrt(max(0.0, raw));
             float4 gap = radialLimit - depth;
             float4 radialMask = smoothstep(0.0, feather, gap);
-            float4 mask = 1.0;
+            float4 mask = radialMask;
             if (floorWeight < 1.0 && any(raw > solidSq))
             {
                 float4 planeGap = planeHeight - (depth + bias) * cosine - relief;

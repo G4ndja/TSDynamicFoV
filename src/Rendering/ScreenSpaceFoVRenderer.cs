@@ -18,6 +18,9 @@ namespace TSDynamicFoV.Rendering
         private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
         private static readonly int CubeId = Shader.PropertyToID("_FoVCube");
         private static readonly int CubeArrayId = Shader.PropertyToID("_FoVCubeArray");
+        private static readonly int CoarseCubeId = Shader.PropertyToID("_FoVCoarseCube");
+        private static readonly int CoarseCubeArrayId = Shader.PropertyToID("_FoVCoarseCubeArray");
+        private static readonly int CoarseSizeId = Shader.PropertyToID("_FoVCoarseSize");
         private static readonly int InvProjId = Shader.PropertyToID("_FoVInvProj");
         private static readonly int CamToWorldId = Shader.PropertyToID("_FoVCamToWorld");
         private static readonly int ViewProjId = Shader.PropertyToID("_FoVViewProj");
@@ -85,7 +88,9 @@ namespace TSDynamicFoV.Rendering
             ShadowPreset preset = null,
             int boardCounter = 0,
             string[] sourceIds = null,
-            Vector4[] livePos = null)
+            Vector4[] livePos = null,
+            RenderTexture coarseCube = null,
+            int coarseResolution = 0)
         {
             if (!shouldRender ||
                 camera == null ||
@@ -129,9 +134,19 @@ namespace TSDynamicFoV.Rendering
                 else
                     _material.DisableKeyword("FOV_SINGLE_CUBE");
                 _material.SetTexture(singleCube ? CubeArrayId : CubeId, null);
+                _material.SetTexture(singleCube ? CoarseCubeArrayId : CoarseCubeId, null);
                 _singleCubeEnabled = singleCube;
             }
             _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
+            if (usePcss && coarseCube != null && coarseResolution > 0)
+            {
+                _material.SetTexture(singleCube ? CoarseCubeId : CoarseCubeArrayId, coarseCube);
+                _material.SetFloat(CoarseSizeId, coarseResolution);
+            }
+            else
+            {
+                _material.SetFloat(CoarseSizeId, 0f);
+            }
             _material.SetInt(SourceCountId, sourceCount);
             _material.SetVectorArray(SourcePosRangeId, posRange);
             _material.SetVectorArray(SourceParamsId, sourceParams);

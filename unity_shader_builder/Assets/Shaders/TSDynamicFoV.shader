@@ -22,13 +22,28 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             #if defined(FOV_SINGLE_CUBE)
             UNITY_DECLARE_TEXCUBE(_FoVCube);
+            UNITY_DECLARE_TEXCUBE(_FoVCoarseCube);
             #define SAMPLE_FOV_CUBE(dir, slice) UNITY_SAMPLE_TEXCUBE_LOD(_FoVCube, dir, 0).r
             #define GATHER_FOV_CUBE(dir, slice) _FoVCube.Gather(sampler_FoVCube, dir)
+            #define SAMPLE_FOV_COARSE(dir, slice) UNITY_SAMPLE_TEXCUBE_LOD(_FoVCoarseCube, dir, 0).rgb
             #else
             UNITY_DECLARE_TEXCUBEARRAY(_FoVCubeArray);
+            UNITY_DECLARE_TEXCUBEARRAY(_FoVCoarseCubeArray);
             #define SAMPLE_FOV_CUBE(dir, slice) UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCubeArray, float4(dir, slice), 0).r
             #define GATHER_FOV_CUBE(dir, slice) _FoVCubeArray.Gather(sampler_FoVCubeArray, float4(dir, slice))
+            #define SAMPLE_FOV_COARSE(dir, slice) UNITY_SAMPLE_TEXCUBEARRAY_LOD(_FoVCoarseCubeArray, float4(dir, slice), 0).rgb
             #endif
+
+            UNITY_DECLARE_TEXCUBE(_FoVScratchCube);
+            UNITY_DECLARE_TEXCUBE_SHADOWMAP(_FoVNativeShadowCube);
+            sampler2D _FoVNativeMask;
+            float4 _FoVNativeSourcePosRange;
+            float4 _FoVNativeSourceParams; // x=near, y=far, z=rangeFade, w=selfRevealRadius
+            float4 _FoVNativeSourceLivePos; // xyz=liveEye, w=softShadows(1/0)
+            float4 _FoVCoarseFaceNormal;
+            float4 _FoVCoarseFaceU;
+            float4 _FoVCoarseFaceV;
+            float _FoVCoarseSize;
 
             float4x4 _FoVInvProj;
             float4x4 _FoVCamToWorld;
@@ -523,6 +538,141 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             {
                 return Shade(tex2D(_MainTex, i.uv), tex2D(_FoVHistoryOutput, i.uv).r);
             }
+
+            // Downsample an 8x8 block of fine cubemap texels into exact (minDepthSq, maxDepthSq, maxObstacleY, 0).
+            float4 fragCoarseCube(v2f i) : SV_Target
+            {
+                float2 coarseCell = floor(i.pos.xy);
+                #if !UNITY_UV_STARTS_AT_TOP
+                coarseCell.y = _FoVCoarseSize - 1.0 - coarseCell.y;
+                #endif
+                coarseCell = clamp(coarseCell, 0.0, _FoVCoarseSize - 1.0);
+                float2 fineBase = coarseCell * 8.0;
+                float fineStep = 2.0 / _FoVCubeSize;
+                float3 n = _FoVCoarseFaceNormal.xyz;
+                float clearSq = _FoVCoarseFaceNormal.w;
+                float3 u = _FoVCoarseFaceU.xyz;
+                float3 v = _FoVCoarseFaceV.xyz;
+                float minRaw = 1e30;
+                float maxRaw = 0.0;
+                float maxHitY = -1e30;
+                [unroll]
+                for (int gy = 0; gy < 4; ++gy)
+                {
+                    float2 sy = (fineBase.y + 2.0 * gy + float2(0.5, 1.5)) * fineStep - 1.0;
+                    [unroll]
+                    for (int gx = 0; gx < 4; ++gx)
+                    {
+                        float2 sx = (fineBase.x + 2.0 * gx + float2(0.5, 1.5)) * fineStep - 1.0;
+                        #if defined(SHADER_API_D3D11)
+                        float3 dir = n + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.y) * 0.5);
+                        float4 q = _FoVScratchCube.Gather(sampler_FoVScratchCube, dir).wzxy;
+                        minRaw = min(minRaw, min(min(q.x, q.y), min(q.z, q.w)));
+                        maxRaw = max(maxRaw, max(max(q.x, q.y), max(q.z, q.w)));
+                        if (any(q < clearSq))
+                        {
+                            float4 invLen = rsqrt(1.0 + (sx * sx).xyxy + (sy * sy).xxyy);
+                            float4 vertY = (n.y + (u.y * sx).xyxy + (v.y * sy).xxyy) * invLen;
+                            float4 hitY = sqrt(max(0.0, q)) * vertY;
+                            hitY = q < clearSq ? hitY : -1e30;
+                            maxHitY = max(maxHitY, max(max(hitY.x, hitY.y), max(hitY.z, hitY.w)));
+                        }
+                        #else
+                        [unroll]
+                        for (int ty = 0; ty < 2; ++ty)
+                        [unroll]
+                        for (int tx = 0; tx < 2; ++tx)
+                        {
+                            float3 tapDir = n + u * sx[tx] + v * sy[ty];
+                            float s = UNITY_SAMPLE_TEXCUBE_LOD(_FoVScratchCube, tapDir, 0).r;
+                            minRaw = min(minRaw, s);
+                            maxRaw = max(maxRaw, s);
+                            if (s < clearSq)
+                                maxHitY = max(maxHitY, sqrt(max(0.0, s)) * normalize(tapDir).y);
+                        }
+                        #endif
+                    }
+                }
+                return float4(minRaw, maxRaw, maxHitY, 0.0);
+            }
+
+            // Accumulates visibility for one native Unity Point Light shadow cubemap at LightEvent.AfterShadowMap.
+            float4 fragNativeAccumulate(v2f i) : SV_Target
+            {
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                if (IsSky(depth))
+                    return 1.0;
+
+                float3 worldPos = WorldPosition(i.uvDepth, depth);
+                float3 eyePos = _FoVNativeSourcePosRange.xyz;
+                float maxRange = max(0.5, _FoVNativeSourcePosRange.w);
+                float nearPlane = max(0.01, _FoVNativeSourceParams.x);
+                float farPlane = max(nearPlane + 0.1, _FoVNativeSourceParams.y);
+                float rangeFade = max(0.05, _FoVNativeSourceParams.z);
+                float selfRadius = max(0.0, _FoVNativeSourceParams.w);
+                float3 liveEye = _FoVNativeSourceLivePos.xyz;
+                bool softShadows = _FoVNativeSourceLivePos.w > 0.5;
+
+                if (selfRadius > 0.0)
+                {
+                    float liveDist = length(worldPos - liveEye);
+                    if (liveDist <= selfRadius)
+                    {
+                        float liveRangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, liveDist);
+                        return saturate(liveRangeVis);
+                    }
+                }
+
+                float3 vec = worldPos - eyePos;
+                float dist = length(vec);
+                float rangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, dist);
+                if (rangeVis <= 0.001)
+                    return 0.0;
+
+                float3 absVec = abs(vec);
+                float dominant = max(max(absVec.x, absVec.y), absVec.z);
+                float bias = 0.03 + dist * 0.008;
+                float biasedDominant = max(nearPlane + 0.0001, dominant - bias);
+                float clipZ = farPlane * (biasedDominant - nearPlane) / (biasedDominant * (farPlane - nearPlane));
+                #if defined(UNITY_REVERSED_Z)
+                clipZ = 1.0 - clipZ;
+                #endif
+                clipZ = saturate(clipZ);
+
+                float shadowVis;
+                if (softShadows)
+                {
+                    // Tetrahedral + axial 8-tap hardware comparison PCF scaled to angular distance.
+                    float spread = dominant * (1.35 / 512.0);
+                    float4 s0, s1;
+                    s0.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( spread,  spread,  spread), clipZ));
+                    s0.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-spread, -spread,  spread), clipZ));
+                    s0.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-spread,  spread, -spread), clipZ));
+                    s0.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( spread, -spread, -spread), clipZ));
+                    float inner = spread * 0.5;
+                    s1.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( inner, -inner,  inner), clipZ));
+                    s1.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-inner,  inner,  inner), clipZ));
+                    s1.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( inner,  inner, -inner), clipZ));
+                    s1.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-inner, -inner, -inner), clipZ));
+                    shadowVis = (dot(s0, 0.10) + dot(s1, 0.15));
+                }
+                else
+                {
+                    shadowVis = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec, clipZ));
+                }
+
+                return saturate(shadowVis * rangeVis);
+            }
+
+            float4 fragNativeComposite(v2f i) : SV_Target
+            {
+                float4 sceneColor = tex2D(_MainTex, i.uv);
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                if (IsSky(depth) || _FoVEnabledWeight <= 0.0001)
+                    return sceneColor;
+                float vis = tex2D(_FoVNativeMask, i.uv).r;
+                return Shade(sceneColor, vis);
+            }
         ENDCG
         Pass
         {
@@ -569,6 +719,32 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment fragComposite
+            #pragma target 4.5
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragCoarseCube
+            #pragma target 4.5
+            ENDCG
+        }
+        Pass
+        {
+            Blend One One
+            BlendOp Max
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragNativeAccumulate
+            #pragma target 4.5
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragNativeComposite
             #pragma target 4.5
             ENDCG
         }

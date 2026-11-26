@@ -1,0 +1,413 @@
+using System;
+using System.Collections.Generic;
+using TSDynamicFoV.Config;
+using TSDynamicFoV.Core;
+using TSDynamicFoV.Presets;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace TSDynamicFoV.Rendering
+{
+    /// <summary>
+    /// Native shadow-map backend for TSDynamicFoV (analogous to NativeLightRenderer in TSDynamicLights).
+    /// Uses Unity's C++ view-frustum-culled Point Light shadow pipeline (SharedBatchRenderer + hardware
+    /// comparison PCF) via LightEvent.AfterShadowMap, accumulating multi-source visibility without adding
+    /// visible scene illumination or allocating custom cubemap caches.
+    /// </summary>
+    internal sealed class NativeFoVRenderer : IDisposable
+    {
+        private const int MaxSlots = FoVLogic.MaxSupportedSources;
+        private const int NativeAccumulatePass = 6;
+        private const int NativeCompositePass = 7;
+
+        private static readonly int TempColorId = Shader.PropertyToID("_TSDynamicFoVNativeTempColor");
+        private static readonly int NativeMaskId = Shader.PropertyToID("_FoVNativeMask");
+        private static readonly int NativeShadowCubeId = Shader.PropertyToID("_FoVNativeShadowCube");
+        private static readonly int NativeSourcePosRangeId = Shader.PropertyToID("_FoVNativeSourcePosRange");
+        private static readonly int NativeSourceParamsId = Shader.PropertyToID("_FoVNativeSourceParams");
+        private static readonly int NativeSourceLivePosId = Shader.PropertyToID("_FoVNativeSourceLivePos");
+        private static readonly int InvProjId = Shader.PropertyToID("_FoVInvProj");
+        private static readonly int CamToWorldId = Shader.PropertyToID("_FoVCamToWorld");
+        private static readonly int EnabledWeightId = Shader.PropertyToID("_FoVEnabledWeight");
+        private static readonly int ShadowStyleId = Shader.PropertyToID("_FoVShadowStyle");
+
+        private sealed class NativeSlot
+        {
+            public GameObject Host;
+            public Light Light;
+            public CommandBuffer Command;
+        }
+
+        private readonly NativeSlot[] _slots = new NativeSlot[MaxSlots];
+        private readonly List<ResolvedVisionSource> _retainedSources = new List<ResolvedVisionSource>(MaxSlots);
+        private Material _material;
+        private CommandBuffer _beforeLightingCmd;
+        private CommandBuffer _compositeCmd;
+        private RenderTexture _maskTexture;
+        private Vector2Int _maskSize;
+        private Camera _attachedCamera;
+        private bool _cameraAttached;
+        private bool _lastCameraHdr;
+        private bool _subscribedPreRender;
+        private Light _torchTemplate;
+        private bool _templateLoaded;
+
+        public int ActiveCount { get; private set; }
+        public int ShadowedCount { get; private set; }
+
+        public bool Initialize(Shader fovShader)
+        {
+            Dispose();
+            if (fovShader == null || !fovShader.isSupported)
+                return false;
+
+            _material = new Material(fovShader)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            _beforeLightingCmd = new CommandBuffer { name = "TSDynamicFoV_NativeClearMask" };
+            _compositeCmd = new CommandBuffer { name = "TSDynamicFoV_NativeComposite" };
+
+            Camera.onPreRender += OnCameraPreRender;
+            _subscribedPreRender = true;
+            return true;
+        }
+
+        public void Render(
+            Camera camera,
+            bool targetEnabled,
+            float effectiveWeight,
+            IReadOnlyList<ResolvedVisionSource> activeSources,
+            FoVSettings settings,
+            ShadowPreset preset)
+        {
+            if (targetEnabled && activeSources != null && activeSources.Count > 0)
+            {
+                _retainedSources.Clear();
+                int copyCount = Math.Min(activeSources.Count, MaxSlots);
+                for (int i = 0; i < copyCount; i++)
+                    _retainedSources.Add(activeSources[i]);
+            }
+
+            IReadOnlyList<ResolvedVisionSource> sources = targetEnabled ? activeSources : _retainedSources;
+            if (_material == null ||
+                camera == null ||
+                settings == null ||
+                preset == null ||
+                effectiveWeight <= 0.0001f ||
+                sources == null ||
+                sources.Count == 0 ||
+                QualitySettings.shadows == ShadowQuality.Disable ||
+                camera.actualRenderingPath != RenderingPath.DeferredShading)
+            {
+                DisableAllLights();
+                DetachFromCamera();
+                if (effectiveWeight <= 0.0001f)
+                    _retainedSources.Clear();
+                ActiveCount = ShadowedCount = 0;
+                return;
+            }
+
+            var frameSize = new Vector2Int(Math.Max(1, camera.scaledPixelWidth), Math.Max(1, camera.scaledPixelHeight));
+            bool maskRecreated = EnsureMaskTexture(frameSize);
+            if (_maskTexture == null)
+            {
+                DisableAllLights();
+                DetachFromCamera();
+                ActiveCount = ShadowedCount = 0;
+                return;
+            }
+
+            Vector3 camPos = camera.transform.position;
+            float shadowDistance = QualitySettings.shadowDistance;
+            float rangeFade = settings.ClampedRangeFade;
+            float selfReveal = settings.ClampedSelfRevealRadius;
+            bool softShadows = settings.NativeShadows.Value == NativeShadowQuality.Soft;
+            int count = Math.Min(sources.Count, MaxSlots);
+
+            ActiveCount = count;
+            int shadowed = 0;
+            for (int i = 0; i < count; i++)
+            {
+                ResolvedVisionSource src = sources[i];
+                var eyePos = new Vector3(src.EyeX, src.EyeY, src.EyeZ);
+                float effectiveRange = Mathf.Clamp(src.EffectiveRangeTiles, 1f, 60f);
+                float farPlane = Mathf.Clamp(effectiveRange + 1f, 4f, 60f);
+
+                // Skip lights completely beyond Unity's shadowDistance where Unity skips shadow map rendering.
+                float distToSphere = Mathf.Max(0f, Vector3.Distance(camPos, eyePos) - farPlane);
+                if (shadowDistance > 0.01f && distToSphere >= shadowDistance)
+                    continue;
+
+                NativeSlot slot = EnsureSlot(shadowed);
+                ConfigureSlot(slot, eyePos, effectiveRange, farPlane, rangeFade, selfReveal, softShadows);
+                shadowed++;
+            }
+
+            for (int i = shadowed; i < MaxSlots; i++)
+            {
+                if (_slots[i]?.Light != null && _slots[i].Light.enabled)
+                    _slots[i].Light.enabled = false;
+            }
+
+            ShadowedCount = shadowed;
+            if (shadowed == 0)
+            {
+                DetachFromCamera();
+                return;
+            }
+
+            if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
+                camera.depthTextureMode |= DepthTextureMode.Depth;
+
+            if (!_cameraAttached || _attachedCamera != camera || camera.allowHDR != _lastCameraHdr || maskRecreated)
+                AttachToCamera(camera);
+
+            _material.SetTexture(NativeMaskId, _maskTexture);
+            _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
+            _material.SetVector(ShadowStyleId, new Vector4(
+                preset.Darkness * 0.01f,
+                preset.Desaturation * 0.01f,
+                preset.CoolTint * 0.01f,
+                0f));
+        }
+
+        private NativeSlot EnsureSlot(int index)
+        {
+            NativeSlot slot = _slots[index];
+            if (slot != null && slot.Light != null)
+                return slot;
+
+            if (!_templateLoaded)
+            {
+                var prefab = Resources.Load<GameObject>("CreatureTorch");
+                if (prefab != null)
+                    _torchTemplate = prefab.GetComponent<Light>();
+                _templateLoaded = true;
+            }
+
+            var host = new GameObject($"TSDynamicFoV_NativeCaster_{index}")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            UnityEngine.Object.DontDestroyOnLoad(host);
+            if (_torchTemplate != null)
+                host.layer = _torchTemplate.gameObject.layer;
+
+            var light = host.AddComponent<Light>();
+            light.enabled = false;
+            light.type = LightType.Point;
+            light.cullingMask = _torchTemplate != null
+                ? _torchTemplate.cullingMask
+                : ~LayerMask.GetMask("OffscreenUiCapture", "GameMatNoCreatureLights", "TileAndPropsNoCreatureLights");
+            light.shadowBias = _torchTemplate != null ? _torchTemplate.shadowBias : 0.04f;
+            light.shadowNormalBias = _torchTemplate != null ? _torchTemplate.shadowNormalBias : 0.35f;
+            light.useViewFrustumForShadowCasterCull = true;
+            light.renderMode = LightRenderMode.ForcePixel;
+            light.color = new Color(1f / 255f, 1f / 255f, 1f / 255f, 1f);
+            light.intensity = 0.004f;
+
+            var cmd = new CommandBuffer { name = $"TSDynamicFoV_NativeAccum_{index}" };
+            light.AddCommandBuffer(LightEvent.AfterShadowMap, cmd);
+
+            slot = new NativeSlot
+            {
+                Host = host,
+                Light = light,
+                Command = cmd
+            };
+            _slots[index] = slot;
+            return slot;
+        }
+
+        private void ConfigureSlot(
+            NativeSlot slot,
+            Vector3 eyePos,
+            float effectiveRange,
+            float farPlane,
+            float rangeFade,
+            float selfReveal,
+            bool softShadows)
+        {
+            Light light = slot.Light;
+            // Clip the miniature's own head/helmet inside its 1x1 base while preserving adjacent walls (>= 0.45 tiles).
+            float nearPlane = Mathf.Clamp(Mathf.Min(0.34f, selfReveal * 0.55f), 0.15f, 0.38f);
+
+            Transform tr = light.transform;
+            if (tr.position != eyePos)
+                tr.position = eyePos;
+            if (light.range != farPlane)
+                light.range = farPlane;
+            if (light.shadowNearPlane != nearPlane)
+                light.shadowNearPlane = nearPlane;
+
+            var desiredShadows = softShadows ? LightShadows.Soft : LightShadows.Hard;
+            if (light.shadows != desiredShadows)
+                light.shadows = desiredShadows;
+            if (light.shadowStrength != 1f)
+                light.shadowStrength = 1f;
+            if (!light.enabled)
+                light.enabled = true;
+
+            CommandBuffer cmd = slot.Command;
+            cmd.Clear();
+            cmd.SetShadowSamplingMode(BuiltinRenderTextureType.CurrentActive, ShadowSamplingMode.CompareDepths);
+            cmd.SetGlobalTexture(NativeShadowCubeId, BuiltinRenderTextureType.CurrentActive);
+            cmd.SetGlobalVector(NativeSourcePosRangeId, new Vector4(eyePos.x, eyePos.y, eyePos.z, effectiveRange));
+            cmd.SetGlobalVector(NativeSourceParamsId, new Vector4(nearPlane, farPlane, rangeFade, selfReveal));
+            cmd.SetGlobalVector(NativeSourceLivePosId, new Vector4(eyePos.x, eyePos.y, eyePos.z, softShadows ? 1f : 0f));
+            cmd.Blit(Texture2D.whiteTexture, _maskTexture, _material, NativeAccumulatePass);
+        }
+
+        private bool EnsureMaskTexture(Vector2Int size)
+        {
+            if (_maskTexture != null && _maskTexture.IsCreated() && _maskSize == size)
+                return false;
+
+            ReleaseMaskTexture();
+            var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
+                ? RenderTextureFormat.R8
+                : RenderTextureFormat.RHalf;
+            var tex = new RenderTexture(size.x, size.y, 0, format, RenderTextureReadWrite.Linear)
+            {
+                name = "TSDynamicFoV_NativeMask",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            if (!tex.Create())
+            {
+                UnityEngine.Object.Destroy(tex);
+                return false;
+            }
+
+            _maskTexture = tex;
+            _maskSize = size;
+            return true;
+        }
+
+        private void AttachToCamera(Camera camera)
+        {
+            DetachFromCamera();
+            if (camera == null || _beforeLightingCmd == null || _compositeCmd == null || _maskTexture == null)
+                return;
+
+            _beforeLightingCmd.Clear();
+            _beforeLightingCmd.SetRenderTarget(_maskTexture);
+            _beforeLightingCmd.ClearRenderTarget(false, true, Color.black);
+
+            _compositeCmd.Clear();
+            RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
+            _compositeCmd.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
+            _compositeCmd.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
+            _compositeCmd.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, NativeCompositePass);
+            _compositeCmd.ReleaseTemporaryRT(TempColorId);
+
+            camera.AddCommandBuffer(CameraEvent.BeforeLighting, _beforeLightingCmd);
+            camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, _compositeCmd);
+            _attachedCamera = camera;
+            _lastCameraHdr = camera.allowHDR;
+            _cameraAttached = true;
+        }
+
+        private void DetachFromCamera()
+        {
+            if (_cameraAttached && _attachedCamera != null)
+            {
+                try
+                {
+                    if (_beforeLightingCmd != null)
+                        _attachedCamera.RemoveCommandBuffer(CameraEvent.BeforeLighting, _beforeLightingCmd);
+                    if (_compositeCmd != null)
+                        _attachedCamera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, _compositeCmd);
+                }
+                catch
+                {
+                    // Ignore if camera was destroyed during scene unload
+                }
+            }
+            _attachedCamera = null;
+            _cameraAttached = false;
+        }
+
+        private void DisableAllLights()
+        {
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                if (_slots[i]?.Light != null && _slots[i].Light.enabled)
+                    _slots[i].Light.enabled = false;
+            }
+        }
+
+        private void OnCameraPreRender(Camera cam)
+        {
+            if (_cameraAttached && cam == _attachedCamera && _material != null)
+            {
+                _material.SetMatrix(InvProjId, cam.projectionMatrix.inverse);
+                _material.SetMatrix(CamToWorldId, cam.cameraToWorldMatrix);
+            }
+        }
+
+        public void Clear()
+        {
+            DetachFromCamera();
+            ReleaseMaskTexture();
+            _retainedSources.Clear();
+            ActiveCount = ShadowedCount = 0;
+
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                NativeSlot slot = _slots[i];
+                if (slot == null)
+                    continue;
+                if (slot.Light != null && slot.Command != null)
+                {
+                    try { slot.Light.RemoveCommandBuffer(LightEvent.AfterShadowMap, slot.Command); } catch { }
+                    slot.Light.enabled = false;
+                }
+                slot.Command?.Dispose();
+                if (slot.Host != null)
+                    UnityEngine.Object.Destroy(slot.Host);
+                _slots[i] = null;
+            }
+        }
+
+        private void ReleaseMaskTexture()
+        {
+            _maskSize = Vector2Int.zero;
+            if (_maskTexture != null)
+            {
+                _maskTexture.Release();
+                UnityEngine.Object.Destroy(_maskTexture);
+                _maskTexture = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_subscribedPreRender)
+            {
+                Camera.onPreRender -= OnCameraPreRender;
+                _subscribedPreRender = false;
+            }
+
+            Clear();
+
+            if (_beforeLightingCmd != null)
+            {
+                _beforeLightingCmd.Dispose();
+                _beforeLightingCmd = null;
+            }
+            if (_compositeCmd != null)
+            {
+                _compositeCmd.Dispose();
+                _compositeCmd = null;
+            }
+            if (_material != null)
+            {
+                UnityEngine.Object.Destroy(_material);
+                _material = null;
+            }
+        }
+    }
+}

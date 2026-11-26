@@ -560,6 +560,45 @@ namespace TSDynamicFoV.UI
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.Label("Локальная графика", _sectionStyle);
 
+            GUILayout.Label("Метод рендера", _mutedStyle);
+            FoVRenderBackend backend = _settings.RenderBackend.Value;
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Карта / PCSS", backend == FoVRenderBackend.Custom ? _activeButtonStyle : _buttonStyle) &&
+                backend != FoVRenderBackend.Custom)
+                _settings.RenderBackend.Value = FoVRenderBackend.Custom;
+            if (GUILayout.Button("Нативный", backend == FoVRenderBackend.Native ? _activeButtonStyle : _buttonStyle) &&
+                backend != FoVRenderBackend.Native)
+                _settings.RenderBackend.Value = FoVRenderBackend.Native;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            if (_settings.RenderBackend.Value == FoVRenderBackend.Native)
+            {
+                GUILayout.Label("Фильтр нативных теней", _mutedStyle);
+                NativeShadowQuality nativeQuality = _settings.NativeShadows.Value;
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Мягкие", nativeQuality == NativeShadowQuality.Soft ? _activeButtonStyle : _buttonStyle) &&
+                    nativeQuality != NativeShadowQuality.Soft)
+                    _settings.NativeShadows.Value = NativeShadowQuality.Soft;
+                if (GUILayout.Button("Жёсткие", nativeQuality == NativeShadowQuality.Hard ? _activeButtonStyle : _buttonStyle) &&
+                    nativeQuality != NativeShadowQuality.Hard)
+                    _settings.NativeShadows.Value = NativeShadowQuality.Hard;
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(4f);
+                if (QualitySettings.shadows == ShadowQuality.Disable)
+                {
+                    GUILayout.Label("Тени отключены в настройках TaleSpire. Включите тени в игре или выберите «Карта / PCSS».", _mutedStyle);
+                }
+                else
+                {
+                    GUILayout.Label("Разрешение и дистанция теней задаются настройками графики TaleSpire.", _mutedStyle);
+                }
+
+                GUILayout.EndVertical();
+                return;
+            }
+
             GUILayout.Label("Фильтр теней", _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
             GUILayout.BeginHorizontal();

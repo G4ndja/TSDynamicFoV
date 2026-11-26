@@ -34,6 +34,7 @@ namespace TSDynamicFoV.Rendering
             public double LastAttemptTime;
             public double NextMovementCaptureTime;
             public bool IsValid;
+            public bool HasCoarse;
             public bool Dirty;
             public int LastUsedFrame;
         }
@@ -59,15 +60,38 @@ namespace TSDynamicFoV.Rendering
 
         private RenderTexture _scratchCubemap;
         private RenderTexture _cubeArray;
+        private RenderTexture _coarseScratchCubemap;
+        private RenderTexture _coarseCubeArray;
+        private Material _coarseMaterial;
         private int _requestedResolution;
         private int _requestedCapacity;
         private double _nextAllocationAttempt;
         private int _slotCapacity;
+        private int _coarseResolution;
         private int _frameCounter;
         private DragUpdateMode _lastDragMode;
         private bool _resourcesInitialized;
 
+        private static readonly int ScratchCubeId = Shader.PropertyToID("_FoVScratchCube");
+        private static readonly int CubeSizeId = Shader.PropertyToID("_FoVCubeSize");
+        private static readonly int CoarseSizeId = Shader.PropertyToID("_FoVCoarseSize");
+        private static readonly int CoarseFaceNormalId = Shader.PropertyToID("_FoVCoarseFaceNormal");
+        private static readonly int CoarseFaceUId = Shader.PropertyToID("_FoVCoarseFaceU");
+        private static readonly int CoarseFaceVId = Shader.PropertyToID("_FoVCoarseFaceV");
+
+        private static readonly Vector3[] CoarseNormals = {
+            Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back
+        };
+        private static readonly Vector3[] CoarseUs = {
+            Vector3.back, Vector3.forward, Vector3.right, Vector3.right, Vector3.right, Vector3.left
+        };
+        private static readonly Vector3[] CoarseVs = {
+            Vector3.down, Vector3.down, Vector3.forward, Vector3.back, Vector3.down, Vector3.down
+        };
+
         public RenderTexture DepthCube => _cubeArray != null ? _cubeArray : _scratchCubemap;
+        public RenderTexture CoarseDepthCube => _coarseCubeArray != null ? _coarseCubeArray : _coarseScratchCubemap;
+        public int CoarseResolution => _coarseResolution;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedParams { get; } = new Vector4[MaxSlots];
         public Vector4[] PackedLivePos { get; } = new Vector4[MaxSlots];
@@ -79,6 +103,32 @@ namespace TSDynamicFoV.Rendering
             _compareCapturePriority = CompareCapturePriority;
             for (int i = 0; i < MaxSlots; i++)
                 _slots[i] = new SlotState();
+        }
+
+        public void SetShader(Shader fovShader)
+        {
+            if (_coarseMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_coarseMaterial);
+                _coarseMaterial = null;
+            }
+
+            if (fovShader != null && fovShader.isSupported)
+            {
+                _coarseMaterial = new Material(fovShader)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+            }
+        }
+
+        public void ReleaseGpuCache()
+        {
+            DisposeSlotCaptures();
+            ReleaseRenderTextures();
+            _requestedResolution = 0;
+            _requestedCapacity = 0;
+            ResetSlots();
         }
 
         public void MarkAllDirty()
@@ -124,6 +174,7 @@ namespace TSDynamicFoV.Rendering
             {
                 _slots[i].CreatureId = null;
                 _slots[i].IsValid = false;
+                _slots[i].HasCoarse = false;
                 _slots[i].Dirty = true;
                 _slots[i].CapturedInteractiveTrigger = 0;
                 _slots[i].LastUsedFrame = 0;
@@ -142,6 +193,7 @@ namespace TSDynamicFoV.Rendering
             int resolution,
             int maxCapturesPerFrame,
             DragUpdateMode dragMode,
+            bool needCoarseCube,
             ManualLogSource logger)
         {
             _frameCounter++;
@@ -206,7 +258,8 @@ namespace TSDynamicFoV.Rendering
                 }
 
                 if (!slot.IsValid || slot.Dirty || slot.CapturedBoardCounter != boardCounter ||
-                    Math.Abs(slot.CapturedRange - sourceCaptureRange) > 0.01f)
+                    Math.Abs(slot.CapturedRange - sourceCaptureRange) > 0.01f ||
+                    (needCoarseCube && _coarseResolution > 0 && !slot.HasCoarse))
                 {
                     _dirtyCaptureOrder.Add(i);
                 }
@@ -246,7 +299,7 @@ namespace TSDynamicFoV.Rendering
                     slot.NextMovementCaptureTime = FoVLogic.AdvanceMovementCaptureDeadline(
                         slot.NextMovementCaptureTime, now, movementInterval);
                 }
-                CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], logger);
+                CaptureSlot(slotIdx, src, boardPresentation, boardCounter, _captureRanges[srcIdx], needCoarseCube, logger);
             }
 
             int packed = 0;
@@ -325,6 +378,7 @@ namespace TSDynamicFoV.Rendering
                 SlotState slot = _slots[chosen];
                 slot.CreatureId = activeSources[i].Id;
                 slot.IsValid = false;
+                slot.HasCoarse = false;
                 slot.Dirty = true;
                 slot.CapturedInteractiveTrigger = 0;
                 slot.LastUsedFrame = _frameCounter;
@@ -367,6 +421,7 @@ namespace TSDynamicFoV.Rendering
             BoardPresentation boardPresentation,
             int boardCounter,
             float captureRange,
+            bool needCoarseCube,
             ManualLogSource logger)
         {
             try
@@ -418,12 +473,16 @@ namespace TSDynamicFoV.Rendering
                         Graphics.CopyTexture(_scratchCubemap, face, 0, _cubeArray, slotIdx * 6 + face, 0);
                 }
 
+                if (needCoarseCube)
+                    UpdateCoarseCubemap(slotIdx, captureRange);
+
                 SlotState slot = _slots[slotIdx];
                 slot.CreatureId = source.Id;
                 slot.CapturedEyePos = new Vector3(source.EyeX, source.EyeY, source.EyeZ);
                 slot.CapturedBoardCounter = boardCounter;
                 slot.CapturedRange = captureRange;
                 slot.IsValid = true;
+                slot.HasCoarse = needCoarseCube && _coarseResolution > 0;
                 slot.Dirty = false;
                 slot.LastUsedFrame = _frameCounter;
             }
@@ -432,6 +491,50 @@ namespace TSDynamicFoV.Rendering
                 if (_cubeArray == null)
                     _slots[slotIdx].IsValid = false;
                 logger?.LogWarning($"FoV cubemap capture failed for '{source.Name}': {ex.Message}");
+            }
+        }
+
+        private void UpdateCoarseCubemap(int slotIdx, float captureRange)
+        {
+            if (_coarseMaterial == null || _coarseScratchCubemap == null || _scratchCubemap == null || _coarseResolution <= 0)
+                return;
+
+            float clearSq = 3f * captureRange * captureRange + 0.5f;
+            _coarseMaterial.SetTexture(ScratchCubeId, _scratchCubemap);
+            _coarseMaterial.SetFloat(CubeSizeId, _scratchCubemap.width);
+            _coarseMaterial.SetFloat(CoarseSizeId, _coarseResolution);
+
+            RenderTexture prev = RenderTexture.active;
+            try
+            {
+                for (int face = 0; face < 6; face++)
+                {
+                    Vector3 fn = CoarseNormals[face];
+                    _coarseMaterial.SetVector(CoarseFaceNormalId, new Vector4(fn.x, fn.y, fn.z, clearSq));
+                    _coarseMaterial.SetVector(CoarseFaceUId, CoarseUs[face]);
+                    _coarseMaterial.SetVector(CoarseFaceVId, CoarseVs[face]);
+                    Graphics.SetRenderTarget(_coarseScratchCubemap, 0, (CubemapFace)face);
+                    GL.PushMatrix();
+                    GL.LoadOrtho();
+                    _coarseMaterial.SetPass(5);
+                    GL.Begin(GL.QUADS);
+                    GL.TexCoord2(0f, 0f); GL.Vertex3(0f, 0f, 0f);
+                    GL.TexCoord2(0f, 1f); GL.Vertex3(0f, 1f, 0f);
+                    GL.TexCoord2(1f, 1f); GL.Vertex3(1f, 1f, 0f);
+                    GL.TexCoord2(1f, 0f); GL.Vertex3(1f, 0f, 0f);
+                    GL.End();
+                    GL.PopMatrix();
+                }
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+            }
+
+            if (_coarseCubeArray != null)
+            {
+                for (int face = 0; face < 6; face++)
+                    Graphics.CopyTexture(_coarseScratchCubemap, face, 0, _coarseCubeArray, slotIdx * 6 + face, 0);
             }
         }
 
@@ -609,12 +712,84 @@ namespace TSDynamicFoV.Rendering
             }
 
             _slotCapacity = capacity;
+
+            int coarseRes = Math.Max(16, resolution / 8);
+            if (_coarseMaterial != null &&
+                SystemInfo.IsFormatSupported(GraphicsFormat.R32G32B32A32_SFloat, FormatUsage.Render) &&
+                SystemInfo.IsFormatSupported(GraphicsFormat.R32G32B32A32_SFloat, FormatUsage.Sample))
+            {
+                _coarseScratchCubemap = new RenderTexture(coarseRes, coarseRes, 0, GraphicsFormat.R32G32B32A32_SFloat, 0)
+                {
+                    name = "TSDynamicFoV_CoarseScratch",
+                    dimension = TextureDimension.Cube,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    useMipMap = false,
+                    autoGenerateMips = false,
+                    useDynamicScale = false,
+                    antiAliasing = 1
+                };
+                if (_coarseScratchCubemap.Create())
+                {
+                    bool coarseReady = true;
+                    if (capacity > 1)
+                    {
+                        var coarseArrayDesc = new RenderTextureDescriptor(coarseRes, coarseRes)
+                        {
+                            graphicsFormat = GraphicsFormat.R32G32B32A32_SFloat,
+                            depthBufferBits = 0,
+                            dimension = TextureDimension.CubeArray,
+                            volumeDepth = capacity * 6,
+                            msaaSamples = 1,
+                            sRGB = false,
+                            useMipMap = false,
+                            autoGenerateMips = false,
+                            useDynamicScale = false
+                        };
+                        _coarseCubeArray = new RenderTexture(coarseArrayDesc)
+                        {
+                            name = "TSDynamicFoV_CoarseArray",
+                            filterMode = FilterMode.Point,
+                            wrapMode = TextureWrapMode.Clamp
+                        };
+                        coarseReady = _coarseCubeArray.Create();
+                    }
+
+                    if (coarseReady)
+                        _coarseResolution = coarseRes;
+                    else
+                        ReleaseCoarseTextures();
+                }
+                else
+                {
+                    ReleaseCoarseTextures();
+                }
+            }
+
             return true;
+        }
+
+        private void ReleaseCoarseTextures()
+        {
+            _coarseResolution = 0;
+            if (_coarseScratchCubemap != null)
+            {
+                _coarseScratchCubemap.Release();
+                UnityEngine.Object.Destroy(_coarseScratchCubemap);
+                _coarseScratchCubemap = null;
+            }
+            if (_coarseCubeArray != null)
+            {
+                _coarseCubeArray.Release();
+                UnityEngine.Object.Destroy(_coarseCubeArray);
+                _coarseCubeArray = null;
+            }
         }
 
         private void ReleaseRenderTextures()
         {
             _slotCapacity = 0;
+            ReleaseCoarseTextures();
             if (_scratchCubemap != null)
             {
                 _scratchCubemap.Release();
@@ -634,6 +809,12 @@ namespace TSDynamicFoV.Rendering
         {
             ResetBoardCache();
             ReleaseRenderTextures();
+
+            if (_coarseMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_coarseMaterial);
+                _coarseMaterial = null;
+            }
 
             if (_standardOccluderMaterial != null)
             {

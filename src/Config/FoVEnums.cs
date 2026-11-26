@@ -1,5 +1,17 @@
 namespace TSDynamicFoV.Config
 {
+    public enum FoVRenderBackend
+    {
+        Custom = 0,
+        Native = 1
+    }
+
+    public enum NativeShadowQuality
+    {
+        Soft = 0,
+        Hard = 1
+    }
+
     public enum VisionSourceMode
     {
         Auto = 0,

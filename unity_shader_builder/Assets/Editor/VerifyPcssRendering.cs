@@ -57,6 +57,9 @@ public static class VerifyPcssRendering
                 effect.SetFloat("_FoVCubeSize", Size);
             }
 
+            CheckCoarseAccelerationAndBenchmark(effect.shader);
+            CheckNativeShadowPipeline(effect.shader);
+
             void CheckMotionAndPenumbra(bool halfResolution)
             {
                 // A blocker at five tiles hides the entire receiver. Even a receiver plane
@@ -443,5 +446,351 @@ public static class VerifyPcssRendering
         pixels.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
         RenderTexture.active = previous;
         return pixels.GetPixels32();
+    }
+
+    private static readonly Vector3[] FaceNormals = {
+        Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back
+    };
+    private static readonly Vector3[] FaceUs = {
+        Vector3.back, Vector3.forward, Vector3.right, Vector3.right, Vector3.right, Vector3.left
+    };
+    private static readonly Vector3[] FaceVs = {
+        Vector3.down, Vector3.down, Vector3.forward, Vector3.back, Vector3.down, Vector3.down
+    };
+
+    private static void BuildCoarseCube(Material mat, Texture fineScratchCube, RenderTexture coarseCube, int fineSize, int coarseSize, float clearSq = 3500f)
+    {
+        mat.SetTexture("_FoVScratchCube", fineScratchCube);
+        mat.SetFloat("_FoVCubeSize", fineSize);
+        mat.SetFloat("_FoVCoarseSize", coarseSize);
+        var prev = RenderTexture.active;
+        try
+        {
+            for (int face = 0; face < 6; face++)
+            {
+                Vector3 fn = FaceNormals[face];
+                mat.SetVector("_FoVCoarseFaceNormal", new Vector4(fn.x, fn.y, fn.z, clearSq));
+                mat.SetVector("_FoVCoarseFaceU", FaceUs[face]);
+                mat.SetVector("_FoVCoarseFaceV", FaceVs[face]);
+                Graphics.SetRenderTarget(coarseCube, 0, (CubemapFace)face);
+                GL.PushMatrix();
+                GL.LoadOrtho();
+                mat.SetPass(5);
+                GL.Begin(GL.QUADS);
+                GL.TexCoord2(0, 0); GL.Vertex3(0, 0, 0);
+                GL.TexCoord2(0, 1); GL.Vertex3(0, 1, 0);
+                GL.TexCoord2(1, 1); GL.Vertex3(1, 1, 0);
+                GL.TexCoord2(1, 0); GL.Vertex3(1, 0, 0);
+                GL.End();
+                GL.PopMatrix();
+            }
+        }
+        finally
+        {
+            RenderTexture.active = prev;
+        }
+    }
+
+    private static void CheckCoarseAccelerationAndBenchmark(Shader shader)
+    {
+        const int bw = 1920, bh = 1080;
+        const int fineRes = 1024, coarseRes = 128;
+        var mat = new Material(shader);
+        var fineCube = new Cubemap(fineRes, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        var coarseCube = new RenderTexture(coarseRes, coarseRes, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+        {
+            dimension = TextureDimension.Cube,
+            filterMode = FilterMode.Point,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        coarseCube.Create();
+        var rt = new RenderTexture(bw, bh, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var readFull = new Texture2D(bw, bh, TextureFormat.RGBA32, false, true);
+        var read1x1 = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
+        var camObj = new GameObject("BenchCam");
+        var cam = camObj.AddComponent<Camera>();
+        var floorObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        var cmd = new CommandBuffer();
+        try
+        {
+            // Scene: top-down dungeon view at 1080p with lit floor, soft penumbra, and solid wall shadow.
+            var depths = new Color[fineRes * fineRes];
+            for (int i = 0; i < depths.Length; i++) depths[i].r = 3600f;
+            for (int face = 0; face < 6; face++) fineCube.SetPixels(depths, (CubemapFace)face, 0);
+            for (int y = 0; y < fineRes; y++)
+            for (int x = 0; x < fineRes; x++)
+            {
+                // A wall spanning the right 40% of +Z face at z=5 tiles, open room on the left 60%.
+                var dir = new Vector3(2f * (x + 0.5f) / fineRes - 1f, 1f - 2f * (y + 0.5f) / fineRes, 1f);
+                float floorHit = (-1.25f) / Mathf.Min(-0.001f, dir.y);
+                float hit = dir.y < -0.001f ? Mathf.Min(60f, floorHit) : 60f;
+                if (x > fineRes * 6 / 10 && dir.y > -0.35f)
+                    hit = Mathf.Min(hit, 5f);
+                depths[y * fineRes + x].r = hit * hit * dir.sqrMagnitude;
+            }
+            fineCube.SetPixels(depths, CubemapFace.PositiveZ, 0);
+            fineCube.Apply(false);
+
+            BuildCoarseCube(mat, fineCube, coarseCube, fineRes, coarseRes);
+
+            floorObj.layer = 30;
+            floorObj.transform.position = new Vector3(0, -0.5f, 14f);
+            floorObj.transform.localScale = new Vector3(40f, 1f, 40f);
+
+            cam.enabled = false;
+            cam.renderingPath = RenderingPath.Forward;
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.targetTexture = rt;
+            cam.cullingMask = 1 << 30;
+            cam.fieldOfView = 35f;
+            cam.transform.SetPositionAndRotation(new Vector3(0, 18f, 4f), Quaternion.Euler(58f, 0f, 0f));
+
+            mat.EnableKeyword("FOV_PCSS");
+            mat.EnableKeyword("FOV_SINGLE_CUBE");
+            mat.SetInt("_FoVSourceCount", 1);
+            mat.SetTexture("_FoVCube", fineCube);
+            mat.SetTexture("_FoVCoarseCube", coarseCube);
+            mat.SetFloat("_FoVCubeSize", fineRes);
+            mat.SetFloat("_FoVPcssSourceRadius", 0.50f);
+            mat.SetFloat("_FoVDepthBias", 0.02f);
+            mat.SetFloat("_FoVSlopeBias", 0.015f);
+            mat.SetFloat("_FoVEnabledWeight", 1f);
+            mat.SetVector("_FoVShadowStyle", new Vector4(0.85f, 0.45f, 0.20f, 0f));
+            mat.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(0f, 1.25f, 0f, 60f) });
+            mat.SetVectorArray("_FoVSourceParams", new[] { new Vector4(0f, 2.5f, 0.65f, 1f) });
+            mat.SetVectorArray("_FoVSourceLivePos", new[] { new Vector4(0f, 1.25f, 0f, 1f) });
+
+            int tempColor = Shader.PropertyToID("_BenchTempColor");
+            cmd.GetTemporaryRT(tempColor, bw, bh, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+            cmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
+            cmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 0);
+            cmd.ReleaseTemporaryRT(tempColor);
+            cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+
+            mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
+            mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
+            mat.SetMatrix("_FoVViewProj", cam.projectionMatrix * cam.worldToCameraMatrix);
+
+            // 1. Verify exact pixel equivalence between unaccelerated and coarse-accelerated 1024 PCSS.
+            mat.SetFloat("_FoVCoarseSize", 0f);
+            cam.Render();
+            var prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            readFull.ReadPixels(new Rect(0, 0, bw, bh), 0, 0, false);
+            Color32[] refPixels = readFull.GetPixels32();
+
+            mat.SetFloat("_FoVCoarseSize", coarseRes);
+            cam.Render();
+            readFull.ReadPixels(new Rect(0, 0, bw, bh), 0, 0, false);
+            Color32[] fastPixels = readFull.GetPixels32();
+
+            int maxDiff = 0;
+            for (int i = 0; i < refPixels.Length; i++)
+            {
+                maxDiff = Math.Max(maxDiff, Math.Abs(refPixels[i].r - fastPixels[i].r));
+                maxDiff = Math.Max(maxDiff, Math.Abs(refPixels[i].g - fastPixels[i].g));
+                maxDiff = Math.Max(maxDiff, Math.Abs(refPixels[i].b - fastPixels[i].b));
+            }
+            RenderTexture.active = prev;
+            if (maxDiff > 1)
+                throw new InvalidOperationException($"Coarse min-max PCSS differed from reference by {maxDiff}/255!");
+
+            // 2. Benchmark 1080p GPU frame time (60 frames after warmup).
+            double msUnaccel = MeasureGpuMs(cam, rt, read1x1, mat, 0f, 60);
+            double msAccel = MeasureGpuMs(cam, rt, read1x1, mat, coarseRes, 60);
+            Debug.Log($"PCSS 1080p (1024 cube) lossless coarse check maxDiff={maxDiff}/255 | GPU frame time: {msUnaccel:F3} ms -> {msAccel:F3} ms ({msUnaccel / Math.Max(0.01, msAccel):F2}x speedup).");
+        }
+        finally
+        {
+            cam.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+            cmd.Dispose();
+            Object.DestroyImmediate(camObj);
+            Object.DestroyImmediate(floorObj);
+            Object.DestroyImmediate(mat);
+            Object.DestroyImmediate(fineCube);
+            coarseCube.Release();
+            Object.DestroyImmediate(coarseCube);
+            Object.DestroyImmediate(readFull);
+            Object.DestroyImmediate(read1x1);
+            rt.Release();
+            Object.DestroyImmediate(rt);
+        }
+    }
+
+    private static double MeasureGpuMs(Camera cam, RenderTexture rt, Texture2D sync1x1, Material mat, float coarseSize, int iterations)
+    {
+        mat.SetFloat("_FoVCoarseSize", coarseSize);
+        for (int w = 0; w < 6; w++) cam.Render();
+        var prev = RenderTexture.active;
+        RenderTexture.active = rt;
+        sync1x1.ReadPixels(new Rect(0, 0, 1, 1), 0, 0, false);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < iterations; i++) cam.Render();
+        sync1x1.ReadPixels(new Rect(0, 0, 1, 1), 0, 0, false);
+        sw.Stop();
+        RenderTexture.active = prev;
+        return sw.Elapsed.TotalMilliseconds / iterations;
+    }
+
+    private static void CheckNativeShadowPipeline(Shader shader)
+    {
+        const int nw = 512, nh = 256;
+        var mat = new Material(shader);
+        var rt = new RenderTexture(nw, nh, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var maskRt = new RenderTexture(nw, nh, 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
+        maskRt.Create();
+        var readTex = new Texture2D(nw, nh, TextureFormat.RGBA32, false, true);
+        var sync1x1 = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
+
+        var camObj = new GameObject("NativeTestCam");
+        var cam = camObj.AddComponent<Camera>();
+        var floorObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        var wallObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        var ambientLightObj = new GameObject("AmbientSun");
+        var sun = ambientLightObj.AddComponent<Light>();
+        var fovLightObj = new GameObject("FoVNativeLight1");
+        var fovLight = fovLightObj.AddComponent<Light>();
+        var fovLightObj2 = new GameObject("FoVNativeLight2");
+        var fovLight2 = fovLightObj2.AddComponent<Light>();
+
+        var beforeLightingCmd = new CommandBuffer { name = "ClearNativeMask" };
+        var light1Cmd = new CommandBuffer { name = "AccumNativeLight1" };
+        var light2Cmd = new CommandBuffer { name = "AccumNativeLight2" };
+        var compositeCmd = new CommandBuffer { name = "CompositeNativeFoV" };
+        try
+        {
+            QualitySettings.shadows = ShadowQuality.All;
+            QualitySettings.shadowDistance = 80f;
+
+            floorObj.layer = 30;
+            floorObj.transform.position = new Vector3(0f, -0.5f, 10f);
+            floorObj.transform.localScale = new Vector3(30f, 1f, 30f);
+
+            wallObj.layer = 30;
+            wallObj.transform.position = new Vector3(3f, 2f, 6f);
+            wallObj.transform.localScale = new Vector3(4f, 4f, 0.6f);
+
+            sun.type = LightType.Directional;
+            sun.color = Color.white;
+            sun.intensity = 1.2f;
+            sun.shadows = LightShadows.None;
+            sun.cullingMask = 1 << 30;
+            ambientLightObj.transform.rotation = Quaternion.Euler(75f, 0f, 0f);
+
+            cam.enabled = false;
+            cam.renderingPath = RenderingPath.DeferredShading;
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.targetTexture = rt;
+            cam.cullingMask = 1 << 30;
+            cam.orthographic = false;
+            cam.fieldOfView = 45f;
+            cam.transform.SetPositionAndRotation(new Vector3(0f, 12f, 12f), Quaternion.Euler(85f, 0f, 0f));
+
+            Vector3 eye1 = new Vector3(3f, 1.25f, 2f); // Blocked by wall at z=6 for x in [1..5], z > 6; open at x=-3!
+            fovLightObj.transform.position = eye1;
+            fovLight.type = LightType.Point;
+            fovLight.range = 40f;
+            fovLight.color = new Color(1f / 255f, 1f / 255f, 1f / 255f, 1f);
+            fovLight.intensity = 0.004f;
+            fovLight.shadows = LightShadows.Soft;
+            fovLight.shadowNearPlane = 0.15f;
+            fovLight.cullingMask = 1 << 30;
+
+            fovLightObj2.transform.position = new Vector3(3f, 1.25f, 10f); // Behind the wall!
+            fovLight2.type = LightType.Point;
+            fovLight2.range = 40f;
+            fovLight2.color = new Color(1f / 255f, 1f / 255f, 1f / 255f, 1f);
+            fovLight2.intensity = 0.004f;
+            fovLight2.shadows = LightShadows.Soft;
+            fovLight2.shadowNearPlane = 0.15f;
+            fovLight2.cullingMask = 1 << 30;
+            fovLight2.enabled = false;
+
+            mat.SetFloat("_FoVEnabledWeight", 1f);
+            mat.SetVector("_FoVShadowStyle", new Vector4(0.90f, 0.50f, 0.20f, 0f));
+            mat.SetTexture("_FoVNativeMask", maskRt);
+
+            beforeLightingCmd.SetRenderTarget(maskRt);
+            beforeLightingCmd.ClearRenderTarget(false, true, Color.black);
+            cam.AddCommandBuffer(CameraEvent.BeforeLighting, beforeLightingCmd);
+
+            light1Cmd.SetShadowSamplingMode(BuiltinRenderTextureType.CurrentActive, ShadowSamplingMode.CompareDepths);
+            light1Cmd.SetGlobalTexture("_FoVNativeShadowCube", BuiltinRenderTextureType.CurrentActive);
+            light1Cmd.SetGlobalVector("_FoVNativeSourcePosRange", new Vector4(eye1.x, eye1.y, eye1.z, 35f));
+            light1Cmd.SetGlobalVector("_FoVNativeSourceParams", new Vector4(0.15f, 40f, 2.5f, 0.65f));
+            light1Cmd.SetGlobalVector("_FoVNativeSourceLivePos", new Vector4(eye1.x, eye1.y, eye1.z, 1f));
+            light1Cmd.Blit(Texture2D.whiteTexture, maskRt, mat, 6);
+            fovLight.AddCommandBuffer(LightEvent.AfterShadowMap, light1Cmd);
+
+            Vector3 eye2 = fovLightObj2.transform.position;
+            light2Cmd.SetShadowSamplingMode(BuiltinRenderTextureType.CurrentActive, ShadowSamplingMode.CompareDepths);
+            light2Cmd.SetGlobalTexture("_FoVNativeShadowCube", BuiltinRenderTextureType.CurrentActive);
+            light2Cmd.SetGlobalVector("_FoVNativeSourcePosRange", new Vector4(eye2.x, eye2.y, eye2.z, 35f));
+            light2Cmd.SetGlobalVector("_FoVNativeSourceParams", new Vector4(0.15f, 40f, 2.5f, 0.65f));
+            light2Cmd.SetGlobalVector("_FoVNativeSourceLivePos", new Vector4(eye2.x, eye2.y, eye2.z, 1f));
+            light2Cmd.Blit(Texture2D.whiteTexture, maskRt, mat, 6);
+            fovLight2.AddCommandBuffer(LightEvent.AfterShadowMap, light2Cmd);
+
+            int tempColor = Shader.PropertyToID("_NativeTestTempColor");
+            compositeCmd.GetTemporaryRT(tempColor, nw, nh, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+            compositeCmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
+            compositeCmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 7);
+            compositeCmd.ReleaseTemporaryRT(tempColor);
+            cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, compositeCmd);
+
+            mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
+            mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
+
+            cam.Render();
+            var prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            readTex.ReadPixels(new Rect(0, 0, nw, nh), 0, 0, false);
+            Color32[] p1 = readTex.GetPixels32();
+
+            // Sample an open pixel on the left (world x=-3, z=10) and a blocked pixel behind the wall (world x=3, z=10).
+            Vector3 screenOpen = cam.WorldToScreenPoint(new Vector3(-3f, 0f, 10f));
+            Vector3 screenBlocked = cam.WorldToScreenPoint(new Vector3(3f, 0f, 10f));
+            Color32 openC = p1[(int)screenOpen.y * nw + (int)screenOpen.x];
+            Color32 blockedC = p1[(int)screenBlocked.y * nw + (int)screenBlocked.x];
+            if (openC.r < 180 || blockedC.r > openC.r / 3)
+                throw new InvalidOperationException($"Native shadow check failed: open={openC.r}, blocked={blockedC.r}");
+
+            // Enable second native source behind the wall -> blocked pixel must now become lit via BlendOp Max!
+            fovLight2.enabled = true;
+            cam.Render();
+            readTex.ReadPixels(new Rect(0, 0, nw, nh), 0, 0, false);
+            Color32[] p2 = readTex.GetPixels32();
+            Color32 revealedC = p2[(int)screenBlocked.y * nw + (int)screenBlocked.x];
+            RenderTexture.active = prev;
+            if (revealedC.r < openC.r - 5)
+                throw new InvalidOperationException($"Native multi-source union failed: open={openC.r}, revealed={revealedC.r}");
+
+            Debug.Log($"PCSS Native LightEvent.AfterShadowMap GPU check passed: open={openC.r}, shadowed={blockedC.r}, 2-source union={revealedC.r}.");
+        }
+        finally
+        {
+            cam.RemoveCommandBuffer(CameraEvent.BeforeLighting, beforeLightingCmd);
+            cam.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, compositeCmd);
+            fovLight.RemoveCommandBuffer(LightEvent.AfterShadowMap, light1Cmd);
+            fovLight2.RemoveCommandBuffer(LightEvent.AfterShadowMap, light2Cmd);
+            beforeLightingCmd.Dispose();
+            light1Cmd.Dispose();
+            light2Cmd.Dispose();
+            compositeCmd.Dispose();
+            Object.DestroyImmediate(camObj);
+            Object.DestroyImmediate(floorObj);
+            Object.DestroyImmediate(wallObj);
+            Object.DestroyImmediate(ambientLightObj);
+            Object.DestroyImmediate(fovLightObj);
+            Object.DestroyImmediate(fovLightObj2);
+            Object.DestroyImmediate(mat);
+            Object.DestroyImmediate(readTex);
+            Object.DestroyImmediate(sync1x1);
+            maskRt.Release();
+            Object.DestroyImmediate(maskRt);
+            rt.Release();
+            Object.DestroyImmediate(rt);
+        }
     }
 }

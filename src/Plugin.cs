@@ -20,7 +20,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.1.5";
+        public const string PluginVersion = "1.2.0";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -34,10 +34,12 @@ namespace TSDynamicFoV
         private FoVShaderLoader _shaderLoader;
         private CubemapCaptureService _captureService;
         private ScreenSpaceFoVRenderer _renderer;
+        private NativeFoVRenderer _nativeRenderer;
         private FoVSettingsWindow _settingsWindow;
         private MenuEscapeGuard _escapeGuard;
 
         private BoardPresentation _subscribedBoardPresentation;
+        private FoVRenderBackend? _activeBackend;
         private bool _shaderReady;
         private bool _wasTargetEnabled;
         private float _currentWeight;
@@ -66,11 +68,16 @@ namespace TSDynamicFoV
             InteractiveZoneTracker.Initialize(Logger);
             _captureService = new CubemapCaptureService();
             _renderer = new ScreenSpaceFoVRenderer();
+            _nativeRenderer = new NativeFoVRenderer();
             _settingsWindow = new FoVSettingsWindow(_settings, _presets, EditPresets, InvalidateCapture);
             _escapeGuard = new MenuEscapeGuard(() => _settingsWindow?.SuppressEscape == true, Logger);
 
             if (_shaderLoader.Load(Logger))
-                _shaderReady = _renderer.Initialize(_shaderLoader.FoVShader);
+            {
+                _captureService.SetShader(_shaderLoader.FoVShader);
+                _shaderReady = _renderer.Initialize(_shaderLoader.FoVShader) &&
+                               _nativeRenderer.Initialize(_shaderLoader.FoVShader);
+            }
 
             BoardSessionManager.OnCurrentBoardChanged += OnCurrentBoardChanged;
             BoardSessionManager.OnBoardPresentationChanged += OnBoardPresentationChanged;
@@ -92,6 +99,7 @@ namespace TSDynamicFoV
                 _currentWeight = 0f;
                 _wasTargetEnabled = false;
                 _renderer?.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
+                _nativeRenderer?.Clear();
                 _settingsWindow.UsesVisionLimit = false;
                 return;
             }
@@ -102,6 +110,7 @@ namespace TSDynamicFoV
                 _currentWeight = 0f;
                 _wasTargetEnabled = false;
                 _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
+                _nativeRenderer.Clear();
                 _settingsWindow.UsesVisionLimit = false;
                 return;
             }
@@ -136,6 +145,22 @@ namespace TSDynamicFoV
             float targetWeight = targetEnabled ? 1f : 0f;
             _currentWeight = Mathf.MoveTowards(_currentWeight, targetWeight, Time.unscaledDeltaTime * _settings.ClampedFadeSpeed);
 
+            FoVRenderBackend backend = _settings.RenderBackend.Value;
+            SwitchBackendIfNeeded(backend);
+
+            Camera mainCam = TaleSpireVisionBridge.GetMainCamera();
+            if (backend == FoVRenderBackend.Native)
+            {
+                _nativeRenderer.Render(
+                    mainCam,
+                    targetEnabled,
+                    _currentWeight,
+                    _activeSources,
+                    _settings,
+                    _presets.Current.Active);
+                return;
+            }
+
             if (targetEnabled)
             {
                 BoardPresentation boardPresentation = TaleSpireVisionBridge.GetBoardPresentation();
@@ -149,10 +174,10 @@ namespace TSDynamicFoV
                     _settings.GetCubemapResolutionPixels(),
                     _settings.ClampedMaxCapturesPerFrame,
                     _settings.DragMode.Value,
+                    _settings.PcfQualityMode.Value == PcfQuality.Pcss,
                     Logger);
             }
 
-            Camera mainCam = TaleSpireVisionBridge.GetMainCamera();
             bool shouldRender = _currentWeight > 0.0001f && _captureService.ValidSourceCount > 0;
             _renderer.UpdateFrame(
                 mainCam,
@@ -166,7 +191,28 @@ namespace TSDynamicFoV
                 _presets.Current.Active,
                 boardSyncCounter,
                 _captureService.PackedSourceIds,
-                _captureService.PackedLivePos);
+                _captureService.PackedLivePos,
+                _captureService.CoarseDepthCube,
+                _captureService.CoarseResolution);
+        }
+
+        private void SwitchBackendIfNeeded(FoVRenderBackend backend)
+        {
+            if (_activeBackend == backend)
+                return;
+
+            _activeBackend = backend;
+            Logger.LogInfo($"FoV render backend: {backend}");
+            if (backend == FoVRenderBackend.Native)
+            {
+                _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
+                _captureService.ReleaseGpuCache();
+            }
+            else
+            {
+                _nativeRenderer.Clear();
+                InvalidateCapture();
+            }
         }
 
         private void OnConfigSettingChanged(object sender, SettingChangedEventArgs e)
@@ -234,6 +280,7 @@ namespace TSDynamicFoV
         {
             _presetSync?.Dispose();
             _captureService?.ResetBoardCache();
+            _nativeRenderer?.Clear();
             InteractiveZoneTracker.Clear();
             OccluderCaptureMeshes.Clear();
             TaleSpireVisionBridge.ClearCaches();
@@ -320,6 +367,7 @@ namespace TSDynamicFoV
                 FlushConfigToDisk();
             _escapeGuard?.Dispose();
             _settingsWindow?.Dispose();
+            _nativeRenderer?.Dispose();
             _renderer?.Dispose();
             _captureService?.Dispose();
             InteractiveZoneTracker.Shutdown();

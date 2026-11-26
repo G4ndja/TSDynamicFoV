@@ -19,6 +19,9 @@ namespace TSDynamicFoV.Config
         public ConfigEntry<KeyCode> ToggleHotkey { get; }
         public ConfigEntry<KeyCode> SettingsHotkey { get; }
 
+        public ConfigEntry<FoVRenderBackend> RenderBackend { get; }
+        public ConfigEntry<NativeShadowQuality> NativeShadows { get; }
+
         public ConfigEntry<VisionSourceMode> SourceMode { get; }
         public ConfigEntry<bool> GmPreviewSelected { get; }
         public ConfigEntry<float> DefaultVisionRangeTiles { get; }
@@ -56,6 +59,22 @@ namespace TSDynamicFoV.Config
                 "SettingsHotkey",
                 KeyCode.End,
                 "Клавиша открытия/скрытия окна настроек TSDynamicFoV.");
+
+            RenderBackend = config.Bind(
+                "Рендер",
+                "RenderBackend",
+                FoVRenderBackend.Custom,
+                "Локальный метод рендера теней FoV: Custom — карты мода и PCSS, Native — нативные карты теней TaleSpire / Unity.");
+            if (RenderBackend.Value is not (FoVRenderBackend.Custom or FoVRenderBackend.Native))
+                RenderBackend.Value = FoVRenderBackend.Custom;
+
+            NativeShadows = config.Bind(
+                "Рендер",
+                "NativeShadows",
+                NativeShadowQuality.Soft,
+                "Режим фильтрации в нативном методе рендера: Soft (мягкие PCF тени Unity) или Hard (жёсткие 1-tap тени).");
+            if (NativeShadows.Value is not (NativeShadowQuality.Soft or NativeShadowQuality.Hard))
+                NativeShadows.Value = NativeShadowQuality.Soft;
 
             var migratedHotkeys = config.Bind(
                 "Общие",
@@ -232,6 +251,8 @@ namespace TSDynamicFoV.Config
             Enabled.Value = true;
             ToggleHotkey.Value = KeyCode.Home;
             SettingsHotkey.Value = KeyCode.End;
+            RenderBackend.Value = FoVRenderBackend.Custom;
+            NativeShadows.Value = NativeShadowQuality.Soft;
             SourceMode.Value = VisionSourceMode.Auto;
             GmPreviewSelected.Value = true;
             DefaultVisionRangeTiles.Value = 60f;
