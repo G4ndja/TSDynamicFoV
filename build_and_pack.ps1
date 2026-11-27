@@ -16,6 +16,8 @@ $BuildShaderScript = Join-Path $ProjectRoot "build_shader.ps1"
 $ManifestPath = Join-Path $ProjectRoot "thunderstore\manifest.json"
 $ReadmePath = Join-Path $ProjectRoot "thunderstore\README.md"
 $IconPath = Join-Path $ProjectRoot "thunderstore\icon.png"
+$LicensePath = Join-Path $ProjectRoot "LICENSE"
+$NoticesPath = Join-Path $ProjectRoot "THIRD-PARTY-NOTICES.md"
 
 if ($RebuildShader -or !(Test-Path $ShaderBundlePath)) {
     Write-Host "=== Building Shader AssetBundle ===" -ForegroundColor Cyan
@@ -68,6 +70,12 @@ try {
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ManifestPath, "manifest.json") | Out-Null
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ReadmePath, "README.md") | Out-Null
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $IconPath, "icon.png") | Out-Null
+    if (Test-Path $LicensePath) {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $LicensePath, "LICENSE") | Out-Null
+    }
+    if (Test-Path $NoticesPath) {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $NoticesPath, "THIRD-PARTY-NOTICES.md") | Out-Null
+    }
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $DllPath, "plugins/$DllFileName") | Out-Null
 }
 finally {

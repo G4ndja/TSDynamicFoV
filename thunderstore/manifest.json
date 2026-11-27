@@ -1,7 +1,7 @@
 {
   "name": "TSDynamicFoV",
   "version_number": "1.2.2",
-  "website_url": "",
+  "website_url": "https://github.com/G4ndja/TSDynamicFoV",
   "description": "Динамическое поле зрения для TaleSpire. Ускоренные карты теней PCSS, нативный рендер теней Unity и три редактируемых пресета с синхронизацией ГМ и игроков.",
   "dependencies": [
     "bbepisTaleSpire-BepInExPack-5.4.22"
