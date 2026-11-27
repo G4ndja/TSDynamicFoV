@@ -329,9 +329,13 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 #endif
             }
 
-            float Visibility(float3 worldPos, float3 receiverNormal)
+            float Visibility(float3 worldPos, float2 depthUv, float rawDepth)
             {
                 float combinedVis = 0.0;
+                #if defined(FOV_PCSS)
+                bool hasNormal = false;
+                float3 receiverNormal = 0.0;
+                #endif
 
                 [loop]
                 for (int idx = 0; idx < MAX_FOV_SOURCES; idx++)
@@ -376,6 +380,11 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         continue;
 
                     #if defined(FOV_PCSS)
+                    if (!hasNormal)
+                    {
+                        receiverNormal = ReceiverNormal(depthUv, rawDepth);
+                        hasNormal = true;
+                    }
                     float losVis = PcssVisibility(delta, dist, slice, receiverNormal);
                     #else
                     float bias = _FoVDepthBias + dist * _FoVSlopeBias;
@@ -419,7 +428,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(depth) || _FoVEnabledWeight <= 0.0001 || _FoVSourceCount <= 0)
                     return sceneColor;
                 float3 world = WorldPosition(i.uvDepth, depth);
-                return Shade(sceneColor, Visibility(world, ReceiverNormal(i.uvDepth, depth)));
+                return Shade(sceneColor, Visibility(world, i.uvDepth, depth));
             }
 
             float2 fragMask(v2f i) : SV_Target
@@ -435,7 +444,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(depth))
                     return float2(1.0, 0.0);
                 float3 world = WorldPosition(depthUv, depth);
-                return float2(Visibility(world, ReceiverNormal(depthUv, depth)), EyeDepth(depth));
+                return float2(Visibility(world, depthUv, depth), EyeDepth(depth));
             }
 
             float ResolveHalf(v2f i, float rawDepth, float depth, float slope, float3 world)
@@ -463,8 +472,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 [branch]
                 if (confidence < 1.0)
                 {
-                    float3 normal = ReceiverNormal(i.uvDepth, rawDepth);
-                    filtered = lerp(Visibility(world, normal), filtered, confidence);
+                    filtered = lerp(Visibility(world, i.uvDepth, rawDepth), filtered, confidence);
                 }
                 return filtered;
             }
@@ -530,7 +538,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (_FoVMaskSize.x > 0.0)
                     visibility = ResolveHalf(i, raw, depth, slope, world);
                 else
-                    visibility = Visibility(world, ReceiverNormal(i.uvDepth, raw));
+                    visibility = Visibility(world, i.uvDepth, raw);
                 return float2(AccumulateHistory(visibility, world), depth);
             }
 

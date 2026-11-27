@@ -125,7 +125,8 @@ namespace TSDynamicFoV.Rendering
                     GL.modelview = view;
                     GL.LoadProjectionMatrix(projection);
                     Graphics.ExecuteCommandBuffer(_faces[face]);
-                    Graphics.ExecuteCommandBuffer(_floor);
+                    if ((face != 2 || eye.y <= 0.05f) && (face != 3 || eye.y >= -1.05f))
+                        Graphics.ExecuteCommandBuffer(_floor);
                 }
             }
             finally

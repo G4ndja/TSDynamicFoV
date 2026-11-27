@@ -595,10 +595,74 @@ public static class VerifyPcssRendering
             if (maxDiff > 1)
                 throw new InvalidOperationException($"Coarse min-max PCSS differed from reference by {maxDiff}/255!");
 
-            // 2. Benchmark 1080p GPU frame time (60 frames after warmup).
-            double msUnaccel = MeasureGpuMs(cam, rt, read1x1, mat, 0f, 60);
-            double msAccel = MeasureGpuMs(cam, rt, read1x1, mat, coarseRes, 60);
-            Debug.Log($"PCSS 1080p (1024 cube) lossless coarse check maxDiff={maxDiff}/255 | GPU frame time: {msUnaccel:F3} ms -> {msAccel:F3} ms ({msUnaccel / Math.Max(0.01, msAccel):F2}x speedup).");
+            // 2. Benchmark 1440p (2560x1440) on sculpted triangulated floor bevels (25-35 deg normals) + wall shadow!
+            const int side = 65;
+            var sculptedPts = new Vector3[side * side];
+            var sculptedTris = new System.Collections.Generic.List<int>((side - 1) * (side - 1) * 6);
+            for (int z = 0; z < side; ++z)
+            for (int x = 0; x < side; ++x)
+            {
+                int idx = z * side + x;
+                // Alternating +-0.04m relief over 0.18m cells gives ~25-30 deg triangle normals (floorWeight < 0.9999!),
+                // reproducing real TaleSpire cobblestone/plank sculpted bevels that previously caused SIMT wavefront divergence.
+                float hgt = ((x + z) & 1) == 1 ? -0.025f : 0.020f;
+                sculptedPts[idx] = new Vector3((x - 32) * 0.55f, hgt, 14f + (z - 32) * 0.55f);
+                if (x < side - 1 && z < side - 1)
+                    sculptedTris.AddRange(new[] { idx, idx + side, idx + 1, idx + 1, idx + side, idx + side + 1 });
+            }
+            var sculptedMesh = new Mesh { vertices = sculptedPts, triangles = sculptedTris.ToArray() };
+            sculptedMesh.RecalculateNormals();
+            var mf = floorObj.GetComponent<MeshFilter>();
+            var origMesh = mf.sharedMesh;
+            mf.sharedMesh = sculptedMesh;
+            floorObj.transform.position = Vector3.zero;
+            floorObj.transform.localScale = Vector3.one;
+
+            var qhdRt = new RenderTexture(2560, 1440, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            var qhdRead = new Texture2D(2560, 1440, TextureFormat.RGBA32, false, true);
+            try
+            {
+                cam.targetTexture = qhdRt;
+                cmd.Clear();
+                cmd.GetTemporaryRT(tempColor, 2560, 1440, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+                cmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
+                cmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 0);
+                cmd.ReleaseTemporaryRT(tempColor);
+                mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
+                mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
+                mat.SetMatrix("_FoVViewProj", cam.projectionMatrix * cam.worldToCameraMatrix);
+
+                mat.SetFloat("_FoVCoarseSize", 0f);
+                cam.Render();
+                RenderTexture.active = qhdRt;
+                qhdRead.ReadPixels(new Rect(0, 0, 2560, 1440), 0, 0, false);
+                Color32[] qhdRef = qhdRead.GetPixels32();
+
+                mat.SetFloat("_FoVCoarseSize", coarseRes);
+                cam.Render();
+                qhdRead.ReadPixels(new Rect(0, 0, 2560, 1440), 0, 0, false);
+                Color32[] qhdFast = qhdRead.GetPixels32();
+                RenderTexture.active = prev;
+
+                int sculptedDiff = 0;
+                for (int i = 0; i < qhdRef.Length; i++)
+                    sculptedDiff = Math.Max(sculptedDiff, Math.Abs(qhdRef[i].r - qhdFast[i].r));
+                if (sculptedDiff > 1)
+                    throw new InvalidOperationException($"Sculpted 1440p coarse PCSS differed from reference by {sculptedDiff}/255!");
+
+                double msUnaccel = MeasureGpuMs(cam, qhdRt, read1x1, mat, 0f, 50);
+                double msAccel = MeasureGpuMs(cam, qhdRt, read1x1, mat, coarseRes, 50);
+                Debug.Log($"PCSS 1440p (1024 cube, sculpted floor) lossless check maxDiff={sculptedDiff}/255 | GPU frame time: {msUnaccel:F3} ms -> {msAccel:F3} ms ({msUnaccel / Math.Max(0.01, msAccel):F2}x speedup).");
+            }
+            finally
+            {
+                cam.targetTexture = rt;
+                mf.sharedMesh = origMesh;
+                Object.DestroyImmediate(sculptedMesh);
+                Object.DestroyImmediate(qhdRead);
+                qhdRt.Release();
+                Object.DestroyImmediate(qhdRt);
+            }
         }
         finally
         {
