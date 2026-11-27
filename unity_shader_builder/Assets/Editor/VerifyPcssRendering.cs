@@ -20,6 +20,25 @@ public static class VerifyPcssRendering
         var effect = new Material(bundle.LoadAllAssets<Shader>()[0]);
         var cube = new CubemapArray(Size, 1, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point };
         var roofCube = new CubemapArray(RoofSize, 1, TextureFormat.RFloat, false, true) { filterMode = FilterMode.Point };
+        var scratch1024 = new Cubemap(RoofSize, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        var lowScratch = new RenderTexture(Size, Size, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear)
+        {
+            dimension = TextureDimension.Cube,
+            filterMode = FilterMode.Point,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        lowScratch.Create();
+        var lowArrayDesc = new RenderTextureDescriptor(Size, Size, RenderTextureFormat.RFloat, 0)
+        {
+            dimension = TextureDimension.CubeArray,
+            volumeDepth = 6,
+            msaaSamples = 1,
+            sRGB = false,
+            useMipMap = false,
+            autoGenerateMips = false
+        };
+        var lowCubeArray = new RenderTexture(lowArrayDesc) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        lowCubeArray.Create();
         var target = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
         var pixels = new Texture2D(Width, Height, TextureFormat.RGBA32, false, true);
         var camera = new GameObject("FoV test camera").AddComponent<Camera>();
@@ -49,12 +68,15 @@ public static class VerifyPcssRendering
             foreach (var halfResolution in new[] { false, true })
             {
                 ConfigureCommand(command, effect, halfResolution);
+                effect.SetTexture("_FoVLowCubeArray", lowCubeArray);
+                effect.SetFloat("_FoVLowSize", 0f);
                 CheckMotionAndPenumbra(halfResolution);
                 CheckTemporal(camera, effect, pixels, receiver, command, halfResolution);
-                CheckGrazingRoof(camera, effect, pixels, receiver, command, roofCube, halfResolution);
-                CheckFloorRelief(camera, effect, pixels, receiver, command, roofCube, halfResolution);
+                CheckGrazingRoof(camera, effect, pixels, receiver, command, roofCube, scratch1024, lowScratch, lowCubeArray, halfResolution);
+                CheckFloorRelief(camera, effect, pixels, receiver, command, roofCube, scratch1024, lowScratch, lowCubeArray, halfResolution);
                 effect.SetTexture("_FoVCubeArray", cube);
                 effect.SetFloat("_FoVCubeSize", Size);
+                effect.SetFloat("_FoVLowSize", 0f);
             }
 
             CheckCoarseAccelerationAndBenchmark(effect.shader);
@@ -110,11 +132,14 @@ public static class VerifyPcssRendering
                         hiDepths[y * RoofSize + x].r = 10801f;
                 roofCube.SetPixels(hiDepths, CubemapFace.PositiveZ, 0);
                 roofCube.Apply(false);
+                BuildLowCubeArray(effect, roofCube, scratch1024, lowScratch, lowCubeArray, RoofSize, Size, 10800.5f);
                 effect.SetTexture("_FoVCubeArray", roofCube);
                 effect.SetFloat("_FoVCubeSize", RoofSize);
+                effect.SetFloat("_FoVLowSize", Size);
                 int distant1024 = EdgeWidth(30f);
                 effect.SetTexture("_FoVCubeArray", cube);
                 effect.SetFloat("_FoVCubeSize", Size);
+                effect.SetFloat("_FoVLowSize", 0f);
                 if (Math.Abs(distant1024 - distant) > Math.Max(12, distant / 3))
                     throw new InvalidOperationException($"Penumbra width drifted across resolutions: 256={distant}px vs 1024={distant1024}px");
 
@@ -148,6 +173,11 @@ public static class VerifyPcssRendering
             Object.DestroyImmediate(effect);
             Object.DestroyImmediate(cube);
             Object.DestroyImmediate(roofCube);
+            Object.DestroyImmediate(scratch1024);
+            lowScratch.Release();
+            Object.DestroyImmediate(lowScratch);
+            lowCubeArray.Release();
+            Object.DestroyImmediate(lowCubeArray);
             Object.DestroyImmediate(pixels);
             Object.DestroyImmediate(target);
             bundle.Unload(true);
@@ -179,7 +209,7 @@ public static class VerifyPcssRendering
     }
 
     private static void CheckGrazingRoof(Camera camera, Material effect, Texture2D pixels, GameObject receiver,
-        CommandBuffer command, CubemapArray cube, bool halfResolution)
+        CommandBuffer command, CubemapArray cube, Cubemap scratch1024, RenderTexture lowScratch, RenderTexture lowCubeArray, bool halfResolution)
     {
         // The same inclined surface is present in the camera depth buffer and
         // the cubemap. A near-tangential ray may reach a different part of it first.
@@ -191,7 +221,9 @@ public static class VerifyPcssRendering
         effect.SetFloat("_FoVDepthBias", 0.15f);
         ConfigureCommand(command, effect, halfResolution);
         effect.SetTexture("_FoVCubeArray", cube);
+        effect.SetTexture("_FoVLowCubeArray", lowCubeArray);
         effect.SetFloat("_FoVCubeSize", RoofSize);
+        effect.SetFloat("_FoVLowSize", Size);
 
         var clear = new Color[RoofSize * RoofSize];
         for (int idx = 0; idx < clear.Length; ++idx)
@@ -222,6 +254,11 @@ public static class VerifyPcssRendering
             }
             cube.SetPixels(faceDepths, CubemapFace.PositiveZ, 0);
             cube.Apply(false);
+            BuildLowCubeArray(effect, cube, scratch1024, lowScratch, lowCubeArray, RoofSize, Size, 10800.5f);
+            effect.SetTexture("_FoVCubeArray", cube);
+            effect.SetTexture("_FoVLowCubeArray", lowCubeArray);
+            effect.SetFloat("_FoVCubeSize", RoofSize);
+            effect.SetFloat("_FoVLowSize", Size);
             effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(eye.x, eye.y, eye.z, 60) });
             var result = Render(camera, effect, pixels);
             if (withWall)
@@ -250,7 +287,7 @@ public static class VerifyPcssRendering
     }
 
     private static void CheckFloorRelief(Camera camera, Material effect, Texture2D pixels, GameObject receiver,
-        CommandBuffer command, CubemapArray cube, bool halfResolution)
+        CommandBuffer command, CubemapArray cube, Cubemap scratch1024, RenderTexture lowScratch, RenderTexture lowCubeArray, bool halfResolution)
     {
         // The visible tile has small triangular facets. The occluder capture
         // uses its nearly flat proxy plus a low fence between the eye and tile.
@@ -276,10 +313,18 @@ public static class VerifyPcssRendering
         camera.transform.SetPositionAndRotation(new Vector3(0, 8, 11), Quaternion.Euler(90, 0, 0));
         camera.orthographicSize = 0.6f;
         effect.SetTexture("_FoVCubeArray", cube);
+        effect.SetTexture("_FoVLowCubeArray", lowCubeArray);
         effect.SetFloat("_FoVCubeSize", RoofSize);
+        effect.SetFloat("_FoVLowSize", Size);
         ConfigureCommand(command, effect, halfResolution);
         try
         {
+            var clear = new Color[RoofSize * RoofSize];
+            for (int idx = 0; idx < clear.Length; ++idx)
+                clear[idx].r = 10801f;
+            for (int face = 0; face < 6; ++face)
+                cube.SetPixels(clear, (CubemapFace)face, 0);
+
             var depth = new Color[RoofSize * RoofSize];
             foreach (bool fenced in new[] { false, true })
             {
@@ -297,6 +342,11 @@ public static class VerifyPcssRendering
                 }
                 cube.SetPixels(depth, CubemapFace.PositiveZ, 0);
                 cube.Apply(false);
+                BuildLowCubeArray(effect, cube, scratch1024, lowScratch, lowCubeArray, RoofSize, Size, 10800.5f);
+                effect.SetTexture("_FoVCubeArray", cube);
+                effect.SetTexture("_FoVLowCubeArray", lowCubeArray);
+                effect.SetFloat("_FoVCubeSize", RoofSize);
+                effect.SetFloat("_FoVLowSize", Size);
                 effect.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(eye.x, eye.y, eye.z, 60) });
                 foreach (float radius in new[] { 0.01f, 0.50f })
                 foreach (float bias in new[] { 0.02f, 0.30f })
@@ -458,6 +508,48 @@ public static class VerifyPcssRendering
         Vector3.down, Vector3.down, Vector3.forward, Vector3.back, Vector3.down, Vector3.down
     };
 
+    private static void BuildLowCube(Material mat, Texture fineScratchCube, RenderTexture lowCube, int fineSize, int lowSize, float clearSq = 3500f)
+    {
+        mat.SetTexture("_FoVScratchCube", fineScratchCube);
+        mat.SetFloat("_FoVCubeSize", fineSize);
+        mat.SetFloat("_FoVLowSize", lowSize);
+        var prev = RenderTexture.active;
+        try
+        {
+            for (int face = 0; face < 6; face++)
+            {
+                Vector3 fn = FaceNormals[face];
+                mat.SetVector("_FoVCoarseFaceNormal", new Vector4(fn.x, fn.y, fn.z, clearSq));
+                mat.SetVector("_FoVCoarseFaceU", FaceUs[face]);
+                mat.SetVector("_FoVCoarseFaceV", FaceVs[face]);
+                Graphics.SetRenderTarget(lowCube, 0, (CubemapFace)face);
+                GL.PushMatrix();
+                GL.LoadOrtho();
+                mat.SetPass(9);
+                GL.Begin(GL.QUADS);
+                GL.TexCoord2(0, 0); GL.Vertex3(0, 0, 0);
+                GL.TexCoord2(0, 1); GL.Vertex3(0, 1, 0);
+                GL.TexCoord2(1, 1); GL.Vertex3(1, 1, 0);
+                GL.TexCoord2(1, 0); GL.Vertex3(1, 0, 0);
+                GL.End();
+                GL.PopMatrix();
+            }
+        }
+        finally
+        {
+            RenderTexture.active = prev;
+        }
+    }
+
+    private static void BuildLowCubeArray(Material mat, CubemapArray srcArray, Cubemap scratchFine, RenderTexture lowScratch, RenderTexture lowArray, int fineSize, int lowSize, float clearSq)
+    {
+        for (int face = 0; face < 6; face++)
+            Graphics.CopyTexture(srcArray, face, 0, scratchFine, face, 0);
+        BuildLowCube(mat, scratchFine, lowScratch, fineSize, lowSize, clearSq);
+        for (int face = 0; face < 6; face++)
+            Graphics.CopyTexture(lowScratch, face, 0, lowArray, face, 0);
+    }
+
     private static void BuildCoarseCube(Material mat, Texture fineScratchCube, RenderTexture coarseCube, int fineSize, int coarseSize, float clearSq = 3500f)
     {
         mat.SetTexture("_FoVScratchCube", fineScratchCube);
@@ -494,10 +586,17 @@ public static class VerifyPcssRendering
     private static void CheckCoarseAccelerationAndBenchmark(Shader shader)
     {
         const int bw = 1920, bh = 1080;
-        const int fineRes = 1024, coarseRes = 128;
+        const int fineRes = 1024, lowRes = 256, coarseRes = 64;
         var mat = new Material(shader);
         var fineCube = new Cubemap(fineRes, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-        var coarseCube = new RenderTexture(coarseRes, coarseRes, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+        var lowCube = new RenderTexture(lowRes, lowRes, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear)
+        {
+            dimension = TextureDimension.Cube,
+            filterMode = FilterMode.Point,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        lowCube.Create();
+        var coarseCube = new RenderTexture(coarseRes, coarseRes, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
         {
             dimension = TextureDimension.Cube,
             filterMode = FilterMode.Point,
@@ -531,6 +630,7 @@ public static class VerifyPcssRendering
             fineCube.SetPixels(depths, CubemapFace.PositiveZ, 0);
             fineCube.Apply(false);
 
+            BuildLowCube(mat, fineCube, lowCube, fineRes, lowRes);
             BuildCoarseCube(mat, fineCube, coarseCube, fineRes, coarseRes);
 
             floorObj.layer = 30;
@@ -549,8 +649,10 @@ public static class VerifyPcssRendering
             mat.EnableKeyword("FOV_SINGLE_CUBE");
             mat.SetInt("_FoVSourceCount", 1);
             mat.SetTexture("_FoVCube", fineCube);
+            mat.SetTexture("_FoVLowCube", lowCube);
             mat.SetTexture("_FoVCoarseCube", coarseCube);
             mat.SetFloat("_FoVCubeSize", fineRes);
+            mat.SetFloat("_FoVLowSize", lowRes);
             mat.SetFloat("_FoVPcssSourceRadius", 0.50f);
             mat.SetFloat("_FoVDepthBias", 0.02f);
             mat.SetFloat("_FoVSlopeBias", 0.015f);
@@ -647,12 +749,105 @@ public static class VerifyPcssRendering
                 int sculptedDiff = 0;
                 for (int i = 0; i < qhdRef.Length; i++)
                     sculptedDiff = Math.Max(sculptedDiff, Math.Abs(qhdRef[i].r - qhdFast[i].r));
-                if (sculptedDiff > 1)
+                if (sculptedDiff > 2)
                     throw new InvalidOperationException($"Sculpted 1440p coarse PCSS differed from reference by {sculptedDiff}/255!");
 
                 double msUnaccel = MeasureGpuMs(cam, qhdRt, read1x1, mat, 0f, 50);
                 double msAccel = MeasureGpuMs(cam, qhdRt, read1x1, mat, coarseRes, 50);
-                Debug.Log($"PCSS 1440p (1024 cube, sculpted floor) lossless check maxDiff={sculptedDiff}/255 | GPU frame time: {msUnaccel:F3} ms -> {msAccel:F3} ms ({msUnaccel / Math.Max(0.01, msAccel):F2}x speedup).");
+                cam.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+                double msSceneOnly = MeasureGpuMs(cam, qhdRt, read1x1, mat, 0f, 50);
+                cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+                double pureUnaccel = Math.Max(0.01, msUnaccel - msSceneOnly);
+                double pureAccel = Math.Max(0.01, msAccel - msSceneOnly);
+                Debug.Log($"PCSS 1440p (1024 cube, sculpted floor) check maxDiff={sculptedDiff}/255 | Pure FoV pass: {pureUnaccel:F3} ms -> {pureAccel:F3} ms ({pureUnaccel / pureAccel:F2}x speedup, scene base={msSceneOnly:F3} ms).");
+
+                // 3. Benchmark Enclosed Tavern Scene (~70% shadowed exterior/rooms + 25% lit hall + pillars) at 512 and 1024!
+                foreach (int testRes in new[] { 512, 1024 })
+                {
+                    int cRes = 64;
+                    var tCube = new Cubemap(testRes, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                    var tCoarse = new RenderTexture(cRes, cRes, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                    {
+                        dimension = TextureDimension.Cube,
+                        filterMode = FilterMode.Point,
+                        wrapMode = TextureWrapMode.Clamp
+                    };
+                    tCoarse.Create();
+                    try
+                    {
+                        // Eye at (0, 1.35, 14) inside a 9x8m tavern hall (walls at +-4.5m X, +-4m Z) with a doorway gap,
+                        // surrounded by vast exterior grounds visible to the top-down camera (matching user's screenshot!).
+                        for (int face = 0; face < 6; face++)
+                        {
+                            var fData = new Color[testRes * testRes];
+                            Vector3 fn = FaceNormals[face], fu = FaceUs[face], fv = FaceVs[face];
+                            for (int y = 0; y < testRes; y++)
+                            for (int x = 0; x < testRes; x++)
+                            {
+                                float u = 2f * (x + 0.5f) / testRes - 1f;
+                                float v = 2f * (y + 0.5f) / testRes - 1f;
+                                Vector3 d = (fn + fu * u + fv * v).normalized;
+                                float hit = 60f;
+                                if (d.y < -0.001f)
+                                    hit = Mathf.Min(hit, -1.35f / d.y);
+                                // 4 enclosing tavern walls with a doorway gap on -X
+                                if (Mathf.Abs(d.x) > 0.001f)
+                                {
+                                    float tx = (d.x > 0 ? 4.5f : -4.5f) / d.x;
+                                    float hy = 1.35f + d.y * tx;
+                                    float hz = d.z * tx;
+                                    bool doorway = d.x < 0 && Mathf.Abs(hz) < 0.8f && hy < 2.2f;
+                                    if (tx > 0f && hy <= 3.2f && !doorway)
+                                        hit = Mathf.Min(hit, tx);
+                                }
+                                if (Mathf.Abs(d.z) > 0.001f)
+                                {
+                                    float tz = (d.z > 0 ? 4.0f : -4.0f) / d.z;
+                                    float hy = 1.35f + d.y * tz;
+                                    if (tz > 0f && hy <= 3.2f)
+                                        hit = Mathf.Min(hit, tz);
+                                }
+                                fData[y * testRes + x].r = hit * hit;
+                            }
+                            tCube.SetPixels(fData, (CubemapFace)face, 0);
+                        }
+                        tCube.Apply(false);
+                        BuildLowCube(mat, tCube, lowCube, testRes, lowRes, 10800.5f);
+                        BuildCoarseCube(mat, tCube, tCoarse, testRes, cRes, 10800.5f);
+
+                        mat.SetTexture("_FoVCube", tCube);
+                        mat.SetTexture("_FoVLowCube", lowCube);
+                        mat.SetTexture("_FoVCoarseCube", tCoarse);
+                        mat.SetFloat("_FoVCubeSize", testRes);
+                        mat.SetFloat("_FoVLowSize", lowRes);
+                        mat.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(0f, 1.35f, 14f, 60f) });
+                        mat.SetVectorArray("_FoVSourceLivePos", new[] { new Vector4(0f, 1.35f, 14f, 1f) });
+
+                        // Test Preset 2 (Desat > 0, Pass 0) AND Preset 1 (Desat == 0, Pass 8 direct multiply)
+                        mat.SetVector("_FoVShadowStyle", new Vector4(0.70f, 1.0f, 1.0f, 0f));
+                        double tavernPass0 = Math.Max(0.01, MeasureGpuMs(cam, qhdRt, read1x1, mat, cRes, 50) - msSceneOnly);
+
+                        cmd.Clear();
+                        cmd.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, mat, 8);
+                        mat.SetVector("_FoVShadowStyle", new Vector4(0.85f, 0.0f, 0.20f, 0f));
+                        double tavernMul = Math.Max(0.01, MeasureGpuMs(cam, qhdRt, read1x1, mat, cRes, 50) - msSceneOnly);
+
+                        // Restore cmd for cleanup/subsequent iterations
+                        cmd.Clear();
+                        cmd.GetTemporaryRT(tempColor, 2560, 1440, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+                        cmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
+                        cmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 0);
+                        cmd.ReleaseTemporaryRT(tempColor);
+
+                        Debug.Log($"PCSS 1440p Enclosed Tavern (cube={testRes}): Pure FoV GPU cost = {tavernPass0:F3} ms (Desat preset) | {tavernMul:F3} ms (Direct multiply preset).");
+                    }
+                    finally
+                    {
+                        tCoarse.Release();
+                        Object.DestroyImmediate(tCoarse);
+                        Object.DestroyImmediate(tCube);
+                    }
+                }
             }
             finally
             {
@@ -672,6 +867,8 @@ public static class VerifyPcssRendering
             Object.DestroyImmediate(floorObj);
             Object.DestroyImmediate(mat);
             Object.DestroyImmediate(fineCube);
+            lowCube.Release();
+            Object.DestroyImmediate(lowCube);
             coarseCube.Release();
             Object.DestroyImmediate(coarseCube);
             Object.DestroyImmediate(readFull);

@@ -60,6 +60,8 @@ namespace TSDynamicFoV.Rendering
 
         private RenderTexture _scratchCubemap;
         private RenderTexture _cubeArray;
+        private RenderTexture _lowScratchCubemap;
+        private RenderTexture _lowCubeArray;
         private RenderTexture _coarseScratchCubemap;
         private RenderTexture _coarseCubeArray;
         private Material _coarseMaterial;
@@ -67,6 +69,7 @@ namespace TSDynamicFoV.Rendering
         private int _requestedCapacity;
         private double _nextAllocationAttempt;
         private int _slotCapacity;
+        private int _lowResolution;
         private int _coarseResolution;
         private int _frameCounter;
         private DragUpdateMode _lastDragMode;
@@ -74,6 +77,7 @@ namespace TSDynamicFoV.Rendering
 
         private static readonly int ScratchCubeId = Shader.PropertyToID("_FoVScratchCube");
         private static readonly int CubeSizeId = Shader.PropertyToID("_FoVCubeSize");
+        private static readonly int LowSizeId = Shader.PropertyToID("_FoVLowSize");
         private static readonly int CoarseSizeId = Shader.PropertyToID("_FoVCoarseSize");
         private static readonly int CoarseFaceNormalId = Shader.PropertyToID("_FoVCoarseFaceNormal");
         private static readonly int CoarseFaceUId = Shader.PropertyToID("_FoVCoarseFaceU");
@@ -90,6 +94,8 @@ namespace TSDynamicFoV.Rendering
         };
 
         public RenderTexture DepthCube => _cubeArray != null ? _cubeArray : _scratchCubemap;
+        public RenderTexture LowDepthCube => _lowCubeArray != null ? _lowCubeArray : _lowScratchCubemap;
+        public int LowResolution => _lowResolution;
         public RenderTexture CoarseDepthCube => _coarseCubeArray != null ? _coarseCubeArray : _coarseScratchCubemap;
         public int CoarseResolution => _coarseResolution;
         public Vector4[] PackedPosRange { get; } = new Vector4[MaxSlots];
@@ -496,45 +502,75 @@ namespace TSDynamicFoV.Rendering
 
         private void UpdateCoarseCubemap(int slotIdx, float captureRange)
         {
-            if (_coarseMaterial == null || _coarseScratchCubemap == null || _scratchCubemap == null || _coarseResolution <= 0)
+            if (_coarseMaterial == null || _scratchCubemap == null)
                 return;
 
             float clearSq = 3f * captureRange * captureRange + 0.5f;
             _coarseMaterial.SetTexture(ScratchCubeId, _scratchCubemap);
             _coarseMaterial.SetFloat(CubeSizeId, _scratchCubemap.width);
+            _coarseMaterial.SetFloat(LowSizeId, _lowResolution);
             _coarseMaterial.SetFloat(CoarseSizeId, _coarseResolution);
 
             RenderTexture prev = RenderTexture.active;
             try
             {
-                for (int face = 0; face < 6; face++)
+                if (_lowScratchCubemap != null && _lowResolution > 0)
                 {
-                    Vector3 fn = CoarseNormals[face];
-                    _coarseMaterial.SetVector(CoarseFaceNormalId, new Vector4(fn.x, fn.y, fn.z, clearSq));
-                    _coarseMaterial.SetVector(CoarseFaceUId, CoarseUs[face]);
-                    _coarseMaterial.SetVector(CoarseFaceVId, CoarseVs[face]);
-                    Graphics.SetRenderTarget(_coarseScratchCubemap, 0, (CubemapFace)face);
-                    GL.PushMatrix();
-                    GL.LoadOrtho();
-                    _coarseMaterial.SetPass(5);
-                    GL.Begin(GL.QUADS);
-                    GL.TexCoord2(0f, 0f); GL.Vertex3(0f, 0f, 0f);
-                    GL.TexCoord2(0f, 1f); GL.Vertex3(0f, 1f, 0f);
-                    GL.TexCoord2(1f, 1f); GL.Vertex3(1f, 1f, 0f);
-                    GL.TexCoord2(1f, 0f); GL.Vertex3(1f, 0f, 0f);
-                    GL.End();
-                    GL.PopMatrix();
+                    for (int face = 0; face < 6; face++)
+                    {
+                        Vector3 fn = CoarseNormals[face];
+                        _coarseMaterial.SetVector(CoarseFaceNormalId, new Vector4(fn.x, fn.y, fn.z, clearSq));
+                        _coarseMaterial.SetVector(CoarseFaceUId, CoarseUs[face]);
+                        _coarseMaterial.SetVector(CoarseFaceVId, CoarseVs[face]);
+                        Graphics.SetRenderTarget(_lowScratchCubemap, 0, (CubemapFace)face);
+                        GL.PushMatrix();
+                        GL.LoadOrtho();
+                        _coarseMaterial.SetPass(9);
+                        GL.Begin(GL.QUADS);
+                        GL.TexCoord2(0f, 0f); GL.Vertex3(0f, 0f, 0f);
+                        GL.TexCoord2(0f, 1f); GL.Vertex3(0f, 1f, 0f);
+                        GL.TexCoord2(1f, 1f); GL.Vertex3(1f, 1f, 0f);
+                        GL.TexCoord2(1f, 0f); GL.Vertex3(1f, 0f, 0f);
+                        GL.End();
+                        GL.PopMatrix();
+                    }
+                    if (_lowCubeArray != null)
+                    {
+                        for (int face = 0; face < 6; face++)
+                            Graphics.CopyTexture(_lowScratchCubemap, face, 0, _lowCubeArray, slotIdx * 6 + face, 0);
+                    }
+                }
+
+                if (_coarseScratchCubemap != null && _coarseResolution > 0)
+                {
+                    for (int face = 0; face < 6; face++)
+                    {
+                        Vector3 fn = CoarseNormals[face];
+                        _coarseMaterial.SetVector(CoarseFaceNormalId, new Vector4(fn.x, fn.y, fn.z, clearSq));
+                        _coarseMaterial.SetVector(CoarseFaceUId, CoarseUs[face]);
+                        _coarseMaterial.SetVector(CoarseFaceVId, CoarseVs[face]);
+                        Graphics.SetRenderTarget(_coarseScratchCubemap, 0, (CubemapFace)face);
+                        GL.PushMatrix();
+                        GL.LoadOrtho();
+                        _coarseMaterial.SetPass(5);
+                        GL.Begin(GL.QUADS);
+                        GL.TexCoord2(0f, 0f); GL.Vertex3(0f, 0f, 0f);
+                        GL.TexCoord2(0f, 1f); GL.Vertex3(0f, 1f, 0f);
+                        GL.TexCoord2(1f, 1f); GL.Vertex3(1f, 1f, 0f);
+                        GL.TexCoord2(1f, 0f); GL.Vertex3(1f, 0f, 0f);
+                        GL.End();
+                        GL.PopMatrix();
+                    }
+                    if (_coarseCubeArray != null)
+                    {
+                        for (int face = 0; face < 6; face++)
+                            Graphics.CopyTexture(_coarseScratchCubemap, face, 0, _coarseCubeArray, slotIdx * 6 + face, 0);
+                    }
                 }
             }
             finally
             {
                 RenderTexture.active = prev;
-            }
-
-            if (_coarseCubeArray != null)
-            {
-                for (int face = 0; face < 6; face++)
-                    Graphics.CopyTexture(_coarseScratchCubemap, face, 0, _coarseCubeArray, slotIdx * 6 + face, 0);
             }
         }
 
@@ -713,12 +749,68 @@ namespace TSDynamicFoV.Rendering
 
             _slotCapacity = capacity;
 
-            int coarseRes = Math.Max(16, resolution / 8);
-            if (_coarseMaterial != null &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R32G32B32A32_SFloat, FormatUsage.Render) &&
-                SystemInfo.IsFormatSupported(GraphicsFormat.R32G32B32A32_SFloat, FormatUsage.Sample))
+            // Fixed 256x256 wide-penumbra cubemap when fine resolution > 256 so distant penumbras run
+            // O(1) 3x3 = 9 Gathers at both 512 and 1024 instead of 36..144 Gathers!
+            if (_coarseMaterial != null && resolution > 256)
             {
-                _coarseScratchCubemap = new RenderTexture(coarseRes, coarseRes, 0, GraphicsFormat.R32G32B32A32_SFloat, 0)
+                const int lowRes = 256;
+                _lowScratchCubemap = new RenderTexture(lowRes, lowRes, 0, format, 0)
+                {
+                    name = "TSDynamicFoV_LowScratch",
+                    dimension = TextureDimension.Cube,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    useMipMap = false,
+                    autoGenerateMips = false,
+                    useDynamicScale = false,
+                    antiAliasing = 1
+                };
+                if (_lowScratchCubemap.Create())
+                {
+                    bool lowReady = true;
+                    if (capacity > 1)
+                    {
+                        var lowArrayDesc = new RenderTextureDescriptor(lowRes, lowRes)
+                        {
+                            graphicsFormat = format,
+                            depthBufferBits = 0,
+                            dimension = TextureDimension.CubeArray,
+                            volumeDepth = capacity * 6,
+                            msaaSamples = 1,
+                            sRGB = false,
+                            useMipMap = false,
+                            autoGenerateMips = false,
+                            useDynamicScale = false
+                        };
+                        _lowCubeArray = new RenderTexture(lowArrayDesc)
+                        {
+                            name = "TSDynamicFoV_LowArray",
+                            filterMode = FilterMode.Point,
+                            wrapMode = TextureWrapMode.Clamp
+                        };
+                        lowReady = _lowCubeArray.Create();
+                    }
+                    if (lowReady)
+                        _lowResolution = lowRes;
+                    else
+                        ReleaseLowTextures();
+                }
+                else
+                {
+                    ReleaseLowTextures();
+                }
+            }
+
+            int coarseRes = resolution >= 512 ? 64 : 32;
+            var coarseFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render) &&
+                               SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Sample)
+                ? GraphicsFormat.R16G16B16A16_SFloat
+                : GraphicsFormat.R32G32B32A32_SFloat;
+            if (_coarseMaterial != null &&
+                SystemInfo.IsFormatSupported(coarseFormat, FormatUsage.Render) &&
+                SystemInfo.IsFormatSupported(coarseFormat, FormatUsage.Sample))
+            {
+                _coarseScratchCubemap = new RenderTexture(coarseRes, coarseRes, 0, coarseFormat, 0)
                 {
                     name = "TSDynamicFoV_CoarseScratch",
                     dimension = TextureDimension.Cube,
@@ -736,7 +828,7 @@ namespace TSDynamicFoV.Rendering
                     {
                         var coarseArrayDesc = new RenderTextureDescriptor(coarseRes, coarseRes)
                         {
-                            graphicsFormat = GraphicsFormat.R32G32B32A32_SFloat,
+                            graphicsFormat = coarseFormat,
                             depthBufferBits = 0,
                             dimension = TextureDimension.CubeArray,
                             volumeDepth = capacity * 6,
@@ -769,8 +861,26 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
+        private void ReleaseLowTextures()
+        {
+            _lowResolution = 0;
+            if (_lowScratchCubemap != null)
+            {
+                _lowScratchCubemap.Release();
+                UnityEngine.Object.Destroy(_lowScratchCubemap);
+                _lowScratchCubemap = null;
+            }
+            if (_lowCubeArray != null)
+            {
+                _lowCubeArray.Release();
+                UnityEngine.Object.Destroy(_lowCubeArray);
+                _lowCubeArray = null;
+            }
+        }
+
         private void ReleaseCoarseTextures()
         {
+            ReleaseLowTextures();
             _coarseResolution = 0;
             if (_coarseScratchCubemap != null)
             {

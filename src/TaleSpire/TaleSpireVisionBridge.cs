@@ -81,12 +81,25 @@ namespace TSDynamicFoV.TaleSpire
             }
         }
 
+        private struct EyeHeightCacheEntry
+        {
+            public Vector3 BasePos;
+            public float Scale;
+            public CreatureMorph Morph;
+            public float HeightAboveBase;
+        }
+
         private static readonly Dictionary<NGuid, string> CreatureIds = new Dictionary<NGuid, string>();
+        private static readonly Dictionary<NGuid, EyeHeightCacheEntry> EyeHeightCache = new Dictionary<NGuid, EyeHeightCacheEntry>();
         private static readonly System.Reflection.FieldInfo CreatureOwnersField =
             typeof(CreatureManager).GetField("_creatureToOwnersMap",
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
 
-        public static void ClearCaches() => CreatureIds.Clear();
+        public static void ClearCaches()
+        {
+            CreatureIds.Clear();
+            EyeHeightCache.Clear();
+        }
 
         public static void CollectVisionCandidates(
             VisionSourceMode mode, bool isGmMode, float eyeHeightOffset, bool includeNames, List<VisionCandidate> buffer)
@@ -213,6 +226,16 @@ namespace TSDynamicFoV.TaleSpire
                 scale = 1f;
             }
 
+            CreatureMorph activeMorph = null;
+            try
+            {
+                asset.TryGetActiveMorph(out activeMorph);
+            }
+            catch
+            {
+                activeMorph = null;
+            }
+
             Transform hookHead = null;
             try
             {
@@ -225,14 +248,39 @@ namespace TSDynamicFoV.TaleSpire
 
             if (hookHead != null)
             {
-                Vector3 headPos = hookHead.position;
-                float y = headPos.y + eyeHeightOffset;
+                NGuid guid = asset.CreatureId.Value;
+                float heightAboveBase;
+                // Freeze head-bone height while the miniature's base, scale, and morph are stationary so
+                // idle breathing/bobbing animations never trigger 60 Hz full-board cubemap re-captures.
+                if (EyeHeightCache.TryGetValue(guid, out EyeHeightCacheEntry cached) &&
+                    ReferenceEquals(cached.Morph, activeMorph) &&
+                    Mathf.Abs(cached.Scale - scale) <= 0.001f &&
+                    (cached.BasePos - basePos).sqrMagnitude <= 0.0004f)
+                {
+                    heightAboveBase = cached.HeightAboveBase;
+                }
+                else
+                {
+                    if (EyeHeightCache.Count >= 1024)
+                        EyeHeightCache.Clear();
+                    heightAboveBase = Mathf.Max(0.2f, hookHead.position.y - basePos.y);
+                    EyeHeightCache[guid] = new EyeHeightCacheEntry
+                    {
+                        BasePos = basePos,
+                        Scale = scale,
+                        Morph = activeMorph,
+                        HeightAboveBase = heightAboveBase
+                    };
+                }
+
+                float y = basePos.y + heightAboveBase + eyeHeightOffset;
                 // Keep 1x1 minis centered on their base so idle animations cannot poke the eye
                 // inside an adjacent wall, while letting 2x2+ creatures follow their head offset
-                // within their safe base footprint.
+                // within their safe base footprint (only updated when actually moving).
                 float maxHorizontalOffset = Mathf.Max(0f, (scale - 1f) * 0.35f);
-                if (maxHorizontalOffset > 0f)
+                if (maxHorizontalOffset > 0f && (cached.BasePos - basePos).sqrMagnitude > 0.0004f)
                 {
+                    Vector3 headPos = hookHead.position;
                     Vector2 horizontal = new Vector2(headPos.x - basePos.x, headPos.z - basePos.z);
                     horizontal = Vector2.ClampMagnitude(horizontal, maxHorizontalOffset);
                     return new Vector3(basePos.x + horizontal.x, y, basePos.z + horizontal.y);

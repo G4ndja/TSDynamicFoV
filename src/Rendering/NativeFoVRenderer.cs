@@ -36,6 +36,10 @@ namespace TSDynamicFoV.Rendering
             public GameObject Host;
             public Light Light;
             public CommandBuffer Command;
+            public RenderTexture BoundMask;
+            public Vector4 LastPosRange;
+            public Vector4 LastParams;
+            public Vector4 LastLivePos;
         }
 
         private readonly NativeSlot[] _slots = new NativeSlot[MaxSlots];
@@ -249,13 +253,29 @@ namespace TSDynamicFoV.Rendering
             if (!light.enabled)
                 light.enabled = true;
 
+            var posRange = new Vector4(eyePos.x, eyePos.y, eyePos.z, effectiveRange);
+            var prms = new Vector4(nearPlane, farPlane, rangeFade, selfReveal);
+            var livePos = new Vector4(eyePos.x, eyePos.y, eyePos.z, softShadows ? 1f : 0f);
+            if (ReferenceEquals(slot.BoundMask, _maskTexture) &&
+                slot.LastPosRange == posRange &&
+                slot.LastParams == prms &&
+                slot.LastLivePos == livePos)
+            {
+                return;
+            }
+
+            slot.BoundMask = _maskTexture;
+            slot.LastPosRange = posRange;
+            slot.LastParams = prms;
+            slot.LastLivePos = livePos;
+
             CommandBuffer cmd = slot.Command;
             cmd.Clear();
             cmd.SetShadowSamplingMode(BuiltinRenderTextureType.CurrentActive, ShadowSamplingMode.CompareDepths);
             cmd.SetGlobalTexture(NativeShadowCubeId, BuiltinRenderTextureType.CurrentActive);
-            cmd.SetGlobalVector(NativeSourcePosRangeId, new Vector4(eyePos.x, eyePos.y, eyePos.z, effectiveRange));
-            cmd.SetGlobalVector(NativeSourceParamsId, new Vector4(nearPlane, farPlane, rangeFade, selfReveal));
-            cmd.SetGlobalVector(NativeSourceLivePosId, new Vector4(eyePos.x, eyePos.y, eyePos.z, softShadows ? 1f : 0f));
+            cmd.SetGlobalVector(NativeSourcePosRangeId, posRange);
+            cmd.SetGlobalVector(NativeSourceParamsId, prms);
+            cmd.SetGlobalVector(NativeSourceLivePosId, livePos);
             cmd.Blit(Texture2D.whiteTexture, _maskTexture, _material, NativeAccumulatePass);
         }
 

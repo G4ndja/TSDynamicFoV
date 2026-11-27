@@ -18,6 +18,9 @@ namespace TSDynamicFoV.Rendering
         private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
         private static readonly int CubeId = Shader.PropertyToID("_FoVCube");
         private static readonly int CubeArrayId = Shader.PropertyToID("_FoVCubeArray");
+        private static readonly int LowCubeId = Shader.PropertyToID("_FoVLowCube");
+        private static readonly int LowCubeArrayId = Shader.PropertyToID("_FoVLowCubeArray");
+        private static readonly int LowSizeId = Shader.PropertyToID("_FoVLowSize");
         private static readonly int CoarseCubeId = Shader.PropertyToID("_FoVCoarseCube");
         private static readonly int CoarseCubeArrayId = Shader.PropertyToID("_FoVCoarseCubeArray");
         private static readonly int CoarseSizeId = Shader.PropertyToID("_FoVCoarseSize");
@@ -47,6 +50,7 @@ namespace TSDynamicFoV.Rendering
         private bool _subscribedCameraEvents;
         private bool _pcssEnabled;
         private bool _singleCubeEnabled;
+        private bool _directMultiplyMode;
         private Vector2Int _maskSize;
 
         internal static bool SupportsHalfResolution { get; } = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
@@ -90,7 +94,9 @@ namespace TSDynamicFoV.Rendering
             string[] sourceIds = null,
             Vector4[] livePos = null,
             RenderTexture coarseCube = null,
-            int coarseResolution = 0)
+            int coarseResolution = 0,
+            RenderTexture lowCube = null,
+            int lowResolution = 0)
         {
             if (!shouldRender ||
                 camera == null ||
@@ -109,14 +115,20 @@ namespace TSDynamicFoV.Rendering
             var quality = settings.PcfQualityMode.Value;
             bool usePcss = quality == PcfQuality.Pcss;
             bool useHalfResolution = usePcss && settings.PcssResolution.Value == PcssRenderResolution.Half && SupportsHalfResolution;
-            bool useTemporal = usePcss && SupportsHalfResolution;
+            // Temporal reprojection is only needed to reconstruct 2x2 subpixel phase jitter in Half-res mode;
+            // Full (100%) mode is 100% deterministic, so skipping history eliminates 3 extra fullscreen passes!
+            bool useTemporal = useHalfResolution;
+            bool canDirectMultiply = !useHalfResolution && (preset.Desaturation == 0 || preset.Darkness >= 100);
             var frameSize = new Vector2Int(Math.Max(1, camera.scaledPixelWidth), Math.Max(1, camera.scaledPixelHeight));
             var maskSize = useHalfResolution
                 ? new Vector2Int((frameSize.x + 1) / 2, (frameSize.y + 1) / 2)
                 : Vector2Int.zero;
             bool historyChanged = _history.Resize(useTemporal ? frameSize : Vector2Int.zero);
-            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached || maskSize != _maskSize || historyChanged)
-                AttachToCamera(camera, maskSize);
+            if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached ||
+                maskSize != _maskSize || _directMultiplyMode != canDirectMultiply || historyChanged)
+            {
+                AttachToCamera(camera, maskSize, canDirectMultiply);
+            }
 
             if (_history.Active)
             {
@@ -134,10 +146,20 @@ namespace TSDynamicFoV.Rendering
                 else
                     _material.DisableKeyword("FOV_SINGLE_CUBE");
                 _material.SetTexture(singleCube ? CubeArrayId : CubeId, null);
+                _material.SetTexture(singleCube ? LowCubeArrayId : LowCubeId, null);
                 _material.SetTexture(singleCube ? CoarseCubeArrayId : CoarseCubeId, null);
                 _singleCubeEnabled = singleCube;
             }
             _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
+            if (usePcss && lowCube != null && lowResolution > 0)
+            {
+                _material.SetTexture(singleCube ? LowCubeId : LowCubeArrayId, lowCube);
+                _material.SetFloat(LowSizeId, lowResolution);
+            }
+            else
+            {
+                _material.SetFloat(LowSizeId, 0f);
+            }
             if (usePcss && coarseCube != null && coarseResolution > 0)
             {
                 _material.SetTexture(singleCube ? CoarseCubeId : CoarseCubeArrayId, coarseCube);
@@ -171,34 +193,44 @@ namespace TSDynamicFoV.Rendering
             _material.SetInt(QualityId, (int)quality);
         }
 
-        private void AttachToCamera(Camera camera, Vector2Int maskSize)
+        private void AttachToCamera(Camera camera, Vector2Int maskSize, bool directMultiply)
         {
             DetachCommandBuffer();
             if (camera == null || _cmdBuffer == null || _material == null)
                 return;
 
             _cmdBuffer.Clear();
-            RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
-            _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
-            _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
             _maskSize = maskSize;
+            _directMultiplyMode = directMultiply;
             bool halfResolution = maskSize.x > 0;
             _material.SetVector(MaskPhaseId, Vector4.zero);
             _material.SetVector(MaskSizeId, halfResolution
                 ? new Vector4(maskSize.x, maskSize.y, 1f / maskSize.x, 1f / maskSize.y)
                 : Vector4.zero);
-            if (halfResolution)
+
+            if (directMultiply)
             {
-                _cmdBuffer.GetTemporaryRT(MaskId, maskSize.x, maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
-                _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
+                // Zero temporary RenderTextures and zero Blit copies: attenuate CameraTarget in-place!
+                _cmdBuffer.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, _material, 8);
             }
-            if (_history.Active)
-                _history.Record(_cmdBuffer, TempColorId, _material);
             else
-                _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, halfResolution ? 2 : 0);
-            if (halfResolution)
-                _cmdBuffer.ReleaseTemporaryRT(MaskId);
-            _cmdBuffer.ReleaseTemporaryRT(TempColorId);
+            {
+                RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
+                _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
+                _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
+                if (halfResolution)
+                {
+                    _cmdBuffer.GetTemporaryRT(MaskId, maskSize.x, maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                    _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
+                }
+                if (_history.Active)
+                    _history.Record(_cmdBuffer, TempColorId, _material);
+                else
+                    _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, halfResolution ? 2 : 0);
+                if (halfResolution)
+                    _cmdBuffer.ReleaseTemporaryRT(MaskId);
+                _cmdBuffer.ReleaseTemporaryRT(TempColorId);
+            }
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
