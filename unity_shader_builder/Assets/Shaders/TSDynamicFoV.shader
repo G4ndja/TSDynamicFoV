@@ -18,6 +18,14 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
             sampler2D _MainTex;
             float4 _MainTex_TexelSize;
+            float4 _FoVFrameSize; // width, height, 1/width, 1/height
+
+            float4 EffectiveFrameSize()
+            {
+                return _FoVFrameSize.x > 0.5
+                    ? _FoVFrameSize
+                    : float4(_MainTex_TexelSize.zw, _MainTex_TexelSize.xy);
+            }
 
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             #if defined(FOV_SINGLE_CUBE)
@@ -315,7 +323,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             float3 ReceiverNormal(float2 uv, float rawDepth)
             {
                 #if defined(FOV_PCSS)
-                float2 texel = rcp(_MainTex_TexelSize.zw);
+                float2 texel = EffectiveFrameSize().zw;
                 float2 gradient = float2(ReceiverDepthGradient(uv, rawDepth, float2(texel.x, 0.0)),
                                          ReceiverDepthGradient(uv, rawDepth, float2(0.0, texel.y))) / texel;
                 #if defined(UNITY_REVERSED_Z)
@@ -367,9 +375,11 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
                     if (selfRadius > 0.0)
                     {
-                        float liveDist = length(worldPos - selfCenter);
-                        if (liveDist <= selfRadius)
+                        float3 liveDelta = worldPos - selfCenter;
+                        float liveDistSq = dot(liveDelta, liveDelta);
+                        if (liveDistSq <= selfRadius * selfRadius)
                         {
+                            float liveDist = sqrt(liveDistSq);
                             float liveRangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, liveDist);
                             combinedVis = max(combinedVis, liveRangeVis * weight);
                             if (combinedVis >= 0.999)
@@ -380,10 +390,14 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                     }
 
                     float3 delta = worldPos - eyePos;
-                    float dist = length(delta);
+                    float distSq = dot(delta, delta);
+                    if (distSq >= maxRange * maxRange)
+                        continue;
+                    float dist = sqrt(distSq);
 
                     float rangeVis = 1.0 - smoothstep(max(0.0, maxRange - rangeFade), maxRange, dist);
-                    if (rangeVis <= 0.001)
+                    float maxPossibleVis = rangeVis * weight;
+                    if (maxPossibleVis <= combinedVis + 0.0005)
                         continue;
 
                     #if defined(FOV_PCSS)
@@ -453,20 +467,21 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 // Use the same full-resolution pixel for depth and for the camera ray.
                 // A mask texel centered between two depth texels can otherwise sample
                 // one triangle's depth and reconstruct a position on the other.
+                float4 frame = EffectiveFrameSize();
                 float2 cell = floor(i.uv * _FoVMaskSize.xy);
-                float2 pixel = min(2.0 * cell + _FoVMaskPhase, _MainTex_TexelSize.zw - 1.0);
-                float2 uv = (pixel + 0.5) / _MainTex_TexelSize.zw;
+                float2 pixel = min(2.0 * cell + _FoVMaskPhase, frame.xy - 1.0);
+                float2 uv = (pixel + 0.5) * frame.zw;
                 float2 depthUv = CameraDepthUv(uv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
                 if (IsSky(depth))
                     return float2(1.0, 0.0);
                 float3 world = WorldPosition(depthUv, depth);
-                return float2(Visibility(world, depthUv, depth), EyeDepth(depth));
+                return float2(Visibility(world, depthUv, depth), min(EyeDepth(depth), 60000.0));
             }
 
             float ResolveHalf(v2f i, float rawDepth, float depth, float slope, float3 world)
             {
-                float2 pos = (i.uv * _MainTex_TexelSize.zw - 0.5 - _FoVMaskPhase) * 0.5;
+                float2 pos = (i.uv * EffectiveFrameSize().xy - 0.5 - _FoVMaskPhase) * 0.5;
                 float2 baseUv = (floor(pos) + 0.5) * _FoVMaskSize.zw;
                 float2 step = _FoVMaskSize.zw;
                 float2 a = tex2Dlod(_FoVMask, float4(baseUv, 0, 0)).rg;
@@ -506,7 +521,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 return Shade(sceneColor, ResolveHalf(i, raw, depth, slope, world));
             }
 
-            float AccumulateHistory(float current, float3 world)
+            float AccumulateHistory(float current, float3 world, float slope)
             {
                 if (_FoVHistoryBlend.x <= 0.0)
                     return current;
@@ -522,8 +537,9 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
 
                 // Depth validation is per tap so foreground and background can never
                 // mix merely because their bilinear interpolation matches the depth.
-                float2 pos = previousUv * _MainTex_TexelSize.zw - 0.5;
-                float2 texel = rcp(_MainTex_TexelSize.zw);
+                float4 frame = EffectiveFrameSize();
+                float2 pos = previousUv * frame.xy - 0.5;
+                float2 texel = frame.zw;
                 float2 corner = (floor(pos) + 0.5) * texel;
                 float2 a = tex2Dlod(_FoVHistory, float4(corner, 0, 0)).rg;
                 float2 b = tex2Dlod(_FoVHistory, float4(corner + float2(texel.x, 0), 0, 0)).rg;
@@ -533,8 +549,9 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float4 weights = float4(1.0-f.x, f.x, 1.0-f.x, f.x) *
                                  float4(1.0-f.y, 1.0-f.y, f.y, f.y);
                 float4 depths = float4(a.y, b.y, c.y, d.y);
-                float tolerance = 0.022 + previousDepth * 0.0015;
-                weights *= saturate(1.0 - abs(depths - previousDepth) / tolerance) * float4(depths > 0.0);
+                float clampedPrevDepth = min(previousDepth, 60000.0);
+                float tolerance = 0.022 + clampedPrevDepth * 0.0025 + min(0.12, 2.0 * slope);
+                weights *= saturate(1.0 - abs(depths - clampedPrevDepth) / tolerance) * float4(depths > 0.0);
                 float total = dot(weights, 1.0);
                 float history = dot(weights, float4(a.x, b.x, c.x, d.x)) / max(total, 1e-5);
                 float correction = clamp(history - current, -_FoVHistoryBlend.y, _FoVHistoryBlend.y);
@@ -556,7 +573,7 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                     visibility = ResolveHalf(i, raw, depth, slope, world);
                 else
                     visibility = Visibility(world, i.uvDepth, raw);
-                return float2(AccumulateHistory(visibility, world), depth);
+                return float2(AccumulateHistory(visibility, world, slope), min(depth, 60000.0));
             }
 
             float4 fragComposite(v2f i) : SV_Target
@@ -628,6 +645,52 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         #endif
                     }
                 }
+                // Pad border coarse cells across adjacent cube faces so Stage 1 & Stage 2 PCSS early-outs
+                // stay exact across all 12 cubemap seams without disabling acceleration along seam bands.
+                bool leftEdge = coarseCell.x < 0.5;
+                bool rightEdge = coarseCell.x >= _FoVCoarseSize - 1.5;
+                bool topEdge = coarseCell.y < 0.5;
+                bool bottomEdge = coarseCell.y >= _FoVCoarseSize - 1.5;
+                [branch]
+                if (leftEdge || rightEdge || topEdge || bottomEdge)
+                {
+                    int blockInt = max(2, (int)(blockSpan + 0.5));
+                    int pad = min(blockInt, 12);
+                    int xMin = leftEdge ? -pad : 0;
+                    int xMax = rightEdge ? blockInt + pad : blockInt;
+                    int yMin = topEdge ? -pad : 0;
+                    int yMax = bottomEdge ? blockInt + pad : blockInt;
+                    [loop]
+                    for (int oy = yMin; oy < yMax; ++oy)
+                    {
+                        bool yInside = oy >= 0 && oy < blockInt;
+                        float sy = (fineBase.y + oy + 0.5) * fineStep - 1.0;
+                        [loop]
+                        for (int ox = xMin; ox < xMax; ++ox)
+                        {
+                            if (yInside && ox >= 0 && ox < blockInt)
+                                continue;
+                            float sx = (fineBase.x + ox + 0.5) * fineStep - 1.0;
+                            float3 rawDir = n + u * sx + v * sy;
+                            float2 adjUv;
+                            float3 an, au, av;
+                            GetCubeFaceFrame(rawDir, adjUv, an, au, av);
+                            float2 adjCell = clamp(floor((adjUv * 0.5 + 0.5) * _FoVCubeSize), 0.0, _FoVCubeSize - 1.0);
+                            float2 adjSnapped = (adjCell + 0.5) * fineStep - 1.0;
+                            float3 adjDir = an + au * adjSnapped.x + av * adjSnapped.y;
+                            float s = UNITY_SAMPLE_TEXCUBE_LOD(_FoVScratchCube, adjDir, 0).r;
+                            minRaw = min(minRaw, s);
+                            maxRaw = max(maxRaw, s);
+                            if (s < clearSq)
+                            {
+                                float hy = sqrt(max(0.0, s)) * normalize(adjDir).y;
+                                maxHitY = max(maxHitY, hy);
+                                minHitY = min(minHitY, hy);
+                            }
+                        }
+                    }
+                }
+
                 float minD = max(0.0, sqrt(max(0.0, minRaw)) * 0.999 - 0.002);
                 float maxD = sqrt(max(0.0, maxRaw)) * 1.001 + 0.002;
                 float padMaxY = maxHitY + abs(maxHitY) * 0.001 + 0.015;
@@ -661,10 +724,11 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float2 csy = centerUv.y + float2(-0.5, 0.5) * fineStep;
                 float4 qC = _FoVScratchCube.Gather(sampler_FoVScratchCube, centerDir).wzxy;
                 float4 cLenSq = 1.0 + (csx * csx).xyxy + (csy * csy).xxyy;
-                float4 invTC = sqrt(cLenSq / max(1e-8, qC));
+                float4 invTC = qC < clearSq ? sqrt(cLenSq / max(1e-8, qC)) : 0.0;
                 float minQC = min(min(qC.x, qC.y), min(qC.z, qC.w));
                 float minInvTC = min(min(invTC.x, invTC.y), min(invTC.z, invTC.w));
                 float maxInvTC = max(max(invTC.x, invTC.y), max(invTC.z, invTC.w));
+                bool allCenterSky = minQC >= clearSq;
                 bool planarC = all(qC < clearSq) && (maxInvTC - minInvTC <= 0.08);
                 float avgInvTC = dot(invTC, 0.25);
                 float centerRaw = planarC
@@ -692,11 +756,57 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                         maxInvTAll = max(maxInvTAll, max(max(invT.x, invT.y), max(invT.z, invT.w)));
                     }
                 }
-                float outRaw = (maxInvTAll > maxInvTC + 0.08) ? minRaw : centerRaw;
+                // On a continuous plane invT(sx, sy) is affine; slope-relative tolerance keeps
+                // grazing roofs/floors (including far-clip borders) smooth while preserving thin distant blockers.
+                float planarBound = maxInvTC + 1.6 * (maxInvTC - minInvTC) + 0.02 * maxInvTC + 1e-4;
+                float outRaw = (allCenterSky || maxInvTAll > planarBound) ? minRaw : centerRaw;
                 return float4(outRaw, 0.0, 0.0, 0.0);
                 #else
-                float s = UNITY_SAMPLE_TEXCUBE_LOD(_FoVScratchCube, centerDir, 0).r;
-                return float4(s, 0.0, 0.0, 0.0);
+                int steps = max(1, (int)(ratio + 0.5));
+                float minRaw = 1e30;
+                float maxInvTAll = 0.0;
+                float minQC = 1e30;
+                float minInvTC = 1e30;
+                float maxInvTC = 0.0;
+                float sumInvTC = 0.0;
+                bool allCenterHit = true;
+                int cStart = max(0, steps / 2 - 1);
+                int cEnd = min(steps - 1, cStart + 1);
+                [loop]
+                for (int ty = 0; ty < steps; ++ty)
+                {
+                    float sy = (fineBase.y + ty + 0.5) * fineStep - 1.0;
+                    [loop]
+                    for (int tx = 0; tx < steps; ++tx)
+                    {
+                        float sx = (fineBase.x + tx + 0.5) * fineStep - 1.0;
+                        float3 tapDir = n + u * sx + v * sy;
+                        float s = UNITY_SAMPLE_TEXCUBE_LOD(_FoVScratchCube, tapDir, 0).r;
+                        float lenSq = 1.0 + sx * sx + sy * sy;
+                        float invT = s < clearSq ? sqrt(lenSq / max(1e-8, s)) : 0.0;
+                        minRaw = min(minRaw, s);
+                        maxInvTAll = max(maxInvTAll, invT);
+                        if (tx >= cStart && tx <= cEnd && ty >= cStart && ty <= cEnd)
+                        {
+                            minQC = min(minQC, s);
+                            if (s >= clearSq) allCenterHit = false;
+                            minInvTC = min(minInvTC, invT);
+                            maxInvTC = max(maxInvTC, invT);
+                            sumInvTC += invT;
+                        }
+                    }
+                }
+                bool allCenterSky = minQC >= clearSq;
+                bool planarC = allCenterHit && (maxInvTC - minInvTC <= 0.08);
+                float avgInvTC = sumInvTC * 0.25;
+                float centerRaw = planarC
+                    ? (dot(centerDir, centerDir) / max(1e-12, avgInvTC * avgInvTC))
+                    : minQC;
+                if (steps <= 2)
+                    return float4(centerRaw, 0.0, 0.0, 0.0);
+                float planarBound = maxInvTC + 1.6 * (maxInvTC - minInvTC) + 0.02 * maxInvTC + 1e-4;
+                float outRaw = (allCenterSky || maxInvTAll > planarBound) ? minRaw : centerRaw;
+                return float4(outRaw, 0.0, 0.0, 0.0);
                 #endif
             }
 
@@ -746,18 +856,24 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 float shadowVis;
                 if (softShadows)
                 {
-                    // Tetrahedral + axial 8-tap hardware comparison PCF scaled to angular distance.
+                    // Orthonormal tangent-plane 8-tap hardware comparison PCF (never collinear with vec at cube corners).
+                    float2 fPos;
+                    float3 fN, fU, fV;
+                    GetCubeFaceFrame(vec, fPos, fN, fU, fV);
                     float spread = dominant * (1.35 / 512.0);
+                    float3 du = fU * spread;
+                    float3 dv = fV * spread;
                     float4 s0, s1;
-                    s0.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( spread,  spread,  spread), clipZ));
-                    s0.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-spread, -spread,  spread), clipZ));
-                    s0.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-spread,  spread, -spread), clipZ));
-                    s0.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( spread, -spread, -spread), clipZ));
-                    float inner = spread * 0.5;
-                    s1.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( inner, -inner,  inner), clipZ));
-                    s1.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-inner,  inner,  inner), clipZ));
-                    s1.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3( inner,  inner, -inner), clipZ));
-                    s1.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + float3(-inner, -inner, -inner), clipZ));
+                    s0.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + du + dv, clipZ));
+                    s0.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec - du + dv, clipZ));
+                    s0.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec - du - dv, clipZ));
+                    s0.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + du - dv, clipZ));
+                    float3 hu = du * 0.65;
+                    float3 hv = dv * 0.65;
+                    s1.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + hu, clipZ));
+                    s1.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec - hu, clipZ));
+                    s1.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec + hv, clipZ));
+                    s1.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_FoVNativeShadowCube, float4(vec - hv, clipZ));
                     shadowVis = (dot(s0, 0.10) + dot(s1, 0.15));
                 }
                 else
@@ -775,7 +891,20 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
                 if (IsSky(depth) || _FoVEnabledWeight <= 0.0001)
                     return sceneColor;
                 float vis = tex2D(_FoVNativeMask, i.uv).r;
-                return Shade(sceneColor, vis);
+                return vis >= 0.9995 ? sceneColor : Shade(sceneColor, vis);
+            }
+
+            float4 fragNativeMultiply(v2f i) : SV_Target
+            {
+                float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, i.uvDepth);
+                if (IsSky(depth) || _FoVEnabledWeight <= 0.0001)
+                    clip(-1.0);
+                float vis = tex2D(_FoVNativeMask, i.uvDepth).r;
+                clip(0.9995 - vis);
+                float shadowFactor = (1.0 - saturate(vis)) * saturate(_FoVEnabledWeight);
+                float brightness = max(0.0, 1.0 - _FoVShadowStyle.x);
+                float3 tint = lerp(float3(1.0, 1.0, 1.0), float3(0.70, 0.90, 1.12), _FoVShadowStyle.z);
+                return float4(lerp(float3(1.0, 1.0, 1.0), tint * brightness, shadowFactor), 1.0);
             }
         ENDCG
         Pass
@@ -869,6 +998,16 @@ Shader "Hidden/TSDynamicFoV/ScreenSpaceFoV"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment fragLowCube
+            #pragma target 4.5
+            ENDCG
+        }
+        Pass
+        {
+            Blend DstColor Zero
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragNativeMultiply
             #pragma target 4.5
             ENDCG
         }

@@ -10,7 +10,8 @@ using UnityEngine.UI;
 namespace TSDynamicFoV.UI
 {
     /// <summary>
-    /// Draggable settings window for TSDynamicFoV with uGUI pointer/scroll isolation and clean focus teardown.
+    /// Draggable settings window for TSDynamicFoV with EN/RU localization, cached UI strings,
+    /// uGUI pointer/scroll isolation, and clean focus teardown.
     /// </summary>
     public sealed class FoVSettingsWindow : IDisposable
     {
@@ -22,6 +23,8 @@ namespace TSDynamicFoV.UI
         }
 
         private const int WindowId = 48192;
+        private static readonly string VersionLabel = "v" + Plugin.PluginVersion;
+        private static readonly string[] PercentLabels = BuildPercentLabels();
 
         private readonly FoVSettings _settings;
         private readonly Action _onRecaptureRequested;
@@ -33,13 +36,29 @@ namespace TSDynamicFoV.UI
         private bool _clearFocusPending;
         private string _nameDraft;
 
-        private Rect _windowRect = new Rect(24f, 90f, 440f, 546f);
+        private Rect _windowRect = new Rect(24f, 90f, 448f, 552f);
         private Vector2 _scrollPos;
         private bool _isOpen;
         private bool _stylesInitialized;
         private RebindTarget _rebindingTarget = RebindTarget.None;
         private int _suppressHotkeysUntilFrame = -1;
         private int _escapedFrame = -1;
+
+        // Cached dynamic captions to avoid per-frame string allocations while the window is open.
+        private bool _cachedToggleEnabled;
+        private KeyCode _cachedToggleKey = KeyCode.None;
+        private bool _cachedToggleRu;
+        private string _cachedToggleText;
+        private KeyCode _cachedBindToggleKey = (KeyCode)(-1);
+        private string _cachedBindToggleText;
+        private KeyCode _cachedBindSettingsKey = (KeyCode)(-1);
+        private string _cachedBindSettingsText;
+        private float _cachedRangeVal = float.NaN;
+        private bool _cachedRangeRu;
+        private string _cachedRangeCaption;
+        private float _cachedFadeVal = float.NaN;
+        private bool _cachedFadeRu;
+        private string _cachedFadeCaption;
 
         private GameObject _blockerCanvasObj;
         private RectTransform _blockerRect;
@@ -58,9 +77,15 @@ namespace TSDynamicFoV.UI
         private GUIStyle _mutedStyle;
         private GUIStyle _buttonStyle;
         private GUIStyle _activeButtonStyle;
+        private GUIStyle _langButtonStyle;
+        private GUIStyle _langActiveButtonStyle;
         private GUIStyle _nameFieldStyle;
 
         public bool UsesVisionLimit { get; set; }
+        public bool NeedsGuiPass => _isOpen || _clearFocusPending;
+
+        private bool IsRu => _settings.Language.Value == UiLanguage.Ru;
+        private string L(string en, string ru) => IsRu ? ru : en;
 
         public bool IsOpen
         {
@@ -94,6 +119,14 @@ namespace TSDynamicFoV.UI
             _presets = presets;
             _editPresets = editPresets;
             _onRecaptureRequested = onRecaptureRequested;
+        }
+
+        private static string[] BuildPercentLabels()
+        {
+            var labels = new string[101];
+            for (int i = 0; i <= 100; i++)
+                labels[i] = i + " %";
+            return labels;
         }
 
         public void OnFocusLost()
@@ -139,15 +172,15 @@ namespace TSDynamicFoV.UI
                 return;
             }
 
-            _windowRect.width = Mathf.Min(440f, Mathf.Max(300f, Screen.width - 20f));
-            _windowRect.height = Mathf.Min(546f, Mathf.Max(260f, Screen.height - 30f));
+            _windowRect.width = Mathf.Min(448f, Mathf.Max(310f, Screen.width - 20f));
+            _windowRect.height = Mathf.Min(552f, Mathf.Max(260f, Screen.height - 30f));
             float maxX = Mathf.Max(20f, Screen.width - _windowRect.width - 10f);
             float maxY = Mathf.Max(20f, Screen.height - _windowRect.height - 10f);
             _windowRect.x = Mathf.Clamp(_windowRect.x, 10f, maxX);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
 
             _windowRect = GUILayout.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
-            UpdatePointerBlocker(true);
+            UpdatePointerBlocker(_isOpen);
         }
 
         private static void ClearGuiFocus()
@@ -279,23 +312,29 @@ namespace TSDynamicFoV.UI
 
         private void DrawWindowContents(int id)
         {
+            bool ru = IsRu;
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Поле зрения", _headerStyle);
+            GUILayout.Label(ru ? "Поле зрения" : "Field of View", _headerStyle);
             GUILayout.FlexibleSpace();
-            GUILayout.Label($"v{Plugin.PluginVersion}", _mutedStyle);
-            if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(30f), GUILayout.Height(24f)))
+            GUILayout.Label(VersionLabel, _mutedStyle);
+            GUILayout.Space(4f);
+            if (GUILayout.Button("EN", !ru ? _langActiveButtonStyle : _langButtonStyle, GUILayout.Width(30f), GUILayout.Height(24f)) && ru)
+                _settings.Language.Value = UiLanguage.En;
+            if (GUILayout.Button("RU", ru ? _langActiveButtonStyle : _langButtonStyle, GUILayout.Width(30f), GUILayout.Height(24f)) && !ru)
+                _settings.Language.Value = UiLanguage.Ru;
+            GUILayout.Space(2f);
+            if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(28f), GUILayout.Height(24f)))
             {
                 IsOpen = false;
                 ClearGuiFocus();
-                return;
             }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
             GUILayout.BeginHorizontal();
-            DrawTab("Пресеты", Tab.Presets);
-            DrawTab("Графика", Tab.Graphics);
-            DrawTab("Управление", Tab.Controls);
+            DrawTab(L("Presets", "Пресеты"), Tab.Presets);
+            DrawTab(L("Graphics", "Графика"), Tab.Graphics);
+            DrawTab(L("Controls", "Управление"), Tab.Controls);
             GUILayout.EndHorizontal();
             GUILayout.Space(8f);
             _scrollPos = GUILayout.BeginScrollView(_scrollPos);
@@ -315,9 +354,9 @@ namespace TSDynamicFoV.UI
                     DrawHotkeysCard();
                     GUILayout.Space(8f);
                     GUILayout.BeginHorizontal();
-                    if (GUILayout.Button("Пересчитать FoV", _buttonStyle))
+                    if (GUILayout.Button(L("Refresh FoV", "Пересчитать FoV"), _buttonStyle))
                         _onRecaptureRequested?.Invoke();
-                    if (GUILayout.Button("Сброс локальных настроек", _buttonStyle))
+                    if (GUILayout.Button(L("Reset Local Settings", "Сброс локальных настроек"), _buttonStyle))
                     {
                         _rebindingTarget = RebindTarget.None;
                         _settings.ResetToDefaults();
@@ -328,7 +367,7 @@ namespace TSDynamicFoV.UI
             }
             GUILayout.EndScrollView();
 
-            GUI.DragWindow(new Rect(0f, 0f, _windowRect.width - 36f, 28f));
+            GUI.DragWindow(new Rect(0f, 0f, Mathf.Max(80f, _windowRect.width - 148f), 28f));
         }
 
         private void DrawTab(string label, Tab tab)
@@ -348,11 +387,14 @@ namespace TSDynamicFoV.UI
             var library = _presets.Current;
             bool editable = !_presets.HasRemote;
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Пресет сцены", _sectionStyle);
-            string status = _presets.IsPublisher ? "Ваш выбор видят игроки на этой доске."
-                : _presets.HasRemote ? "Видимость задаёт мастер."
-                : _presets.Following ? "Ожидаем пресеты мастера. Пока действует локальный пресет."
-                : "Действуют ваши локальные пресеты.";
+            GUILayout.Label(L("Scene Preset", "Пресет сцены"), _sectionStyle);
+            string status = _presets.IsPublisher
+                ? L("Players on this board follow your active preset.", "Ваш выбор видят игроки на этой доске.")
+                : _presets.HasRemote
+                    ? L("Visibility style is controlled by the GM.", "Видимость задаёт мастер.")
+                    : _presets.Following
+                        ? L("Waiting for GM presets. Using your local preset for now.", "Ожидаем пресеты мастера. Пока действует локальный пресет.")
+                        : L("Using your local presets.", "Действуют ваши локальные пресеты.");
             GUILayout.Label(status, _mutedStyle);
             GUILayout.Space(4f);
             for (int i = 0; i < PresetLibrary.Count; ++i)
@@ -376,9 +418,9 @@ namespace TSDynamicFoV.UI
             var preset = _presets.Current.Active;
             GUILayout.BeginVertical(_cardStyle);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Вид теней", _sectionStyle);
+            GUILayout.Label(L("Shadow Appearance", "Вид теней"), _sectionStyle);
             GUILayout.FlexibleSpace();
-            if (editable && !_renaming && GUILayout.Button("Переименовать", _buttonStyle))
+            if (editable && !_renaming && GUILayout.Button(L("Rename", "Переименовать"), _buttonStyle))
             {
                 _nameDraft = preset.Name;
                 _renaming = _focusName = true;
@@ -387,9 +429,9 @@ namespace TSDynamicFoV.UI
             if (_renaming) DrawNameEditor();
 
             GUILayout.Space(4f);
-            int darkness = DrawPercent("Затемнение", preset.Darkness, editable);
-            int desaturation = DrawPercent("Обесцвечивание", preset.Desaturation, editable);
-            int tint = DrawPercent("Холодный оттенок", preset.CoolTint, editable);
+            int darkness = DrawPercent(L("Darkness", "Затемнение"), preset.Darkness, editable);
+            int desaturation = DrawPercent(L("Desaturation", "Обесцвечивание"), preset.Desaturation, editable);
+            int tint = DrawPercent(L("Cool Tint", "Холодный оттенок"), preset.CoolTint, editable);
             if (editable && (darkness != preset.Darkness || desaturation != preset.Desaturation || tint != preset.CoolTint))
             {
                 var current = _presets.Local;
@@ -400,10 +442,11 @@ namespace TSDynamicFoV.UI
 
         private int DrawPercent(string label, int value, bool editable)
         {
+            int clamped = Mathf.Clamp(value, 0, 100);
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, _labelStyle);
             GUILayout.FlexibleSpace();
-            GUILayout.Label(value + " %", _sectionStyle);
+            GUILayout.Label(PercentLabels[clamped], _sectionStyle);
             GUILayout.EndHorizontal();
             if (editable)
                 value = Mathf.RoundToInt(GUILayout.HorizontalSlider(value, 0f, 100f));
@@ -434,9 +477,9 @@ namespace TSDynamicFoV.UI
             }
             bool enabled = GUI.enabled;
             GUI.enabled = enabled && valid;
-            bool save = GUILayout.Button("Сохранить", _buttonStyle, GUILayout.ExpandWidth(false)) || (valid && enter);
+            bool save = GUILayout.Button(L("Save", "Сохранить"), _buttonStyle, GUILayout.ExpandWidth(false)) || (valid && enter);
             GUI.enabled = enabled;
-            bool cancel = GUILayout.Button("Отмена", _buttonStyle, GUILayout.ExpandWidth(false)) || escape;
+            bool cancel = GUILayout.Button(L("Cancel", "Отмена"), _buttonStyle, GUILayout.ExpandWidth(false)) || escape;
             if (save)
             {
                 var library = _presets.Local;
@@ -458,12 +501,19 @@ namespace TSDynamicFoV.UI
 
             bool enabled = _settings.Enabled.Value;
             KeyCode toggleKey = _settings.ToggleHotkey.Value;
-            string keySuffix = toggleKey == KeyCode.None ? string.Empty : $" [{toggleKey}]";
-            string toggleText = enabled
-                ? $"FoV Включено{keySuffix}"
-                : $"FoV Выключено{keySuffix}";
+            bool ru = IsRu;
+            if (_cachedToggleText == null || _cachedToggleEnabled != enabled || _cachedToggleKey != toggleKey || _cachedToggleRu != ru)
+            {
+                _cachedToggleEnabled = enabled;
+                _cachedToggleKey = toggleKey;
+                _cachedToggleRu = ru;
+                string keySuffix = toggleKey == KeyCode.None ? string.Empty : $" [{toggleKey}]";
+                _cachedToggleText = ru
+                    ? (enabled ? $"FoV Включено{keySuffix}" : $"FoV Выключено{keySuffix}")
+                    : (enabled ? $"FoV Enabled{keySuffix}" : $"FoV Disabled{keySuffix}");
+            }
 
-            if (GUILayout.Button(toggleText, enabled ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
+            if (GUILayout.Button(_cachedToggleText, enabled ? _activeButtonStyle : _buttonStyle, GUILayout.Height(26f)))
                 _settings.Enabled.Value = !enabled;
 
             GUILayout.EndVertical();
@@ -472,26 +522,59 @@ namespace TSDynamicFoV.UI
         private void DrawHotkeysCard()
         {
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Горячие клавиши", _sectionStyle);
+            GUILayout.Label(L("Hotkeys", "Горячие клавиши"), _sectionStyle);
 
-            DrawHotkeyBindRow("Вкл / выкл FoV:", RebindTarget.Toggle, _settings.ToggleHotkey.Value, key => _settings.ToggleHotkey.Value = key);
-            DrawHotkeyBindRow("Окно настроек:", RebindTarget.Settings, _settings.SettingsHotkey.Value, key => _settings.SettingsHotkey.Value = key);
+            DrawHotkeyBindRow(
+                L("Toggle FoV:", "Вкл / выкл FoV:"),
+                RebindTarget.Toggle,
+                _settings.ToggleHotkey.Value,
+                ref _cachedBindToggleKey,
+                ref _cachedBindToggleText,
+                key => _settings.ToggleHotkey.Value = key);
+            DrawHotkeyBindRow(
+                L("Settings Menu:", "Окно настроек:"),
+                RebindTarget.Settings,
+                _settings.SettingsHotkey.Value,
+                ref _cachedBindSettingsKey,
+                ref _cachedBindSettingsText,
+                key => _settings.SettingsHotkey.Value = key);
 
             if (_rebindingTarget != RebindTarget.None)
-                GUILayout.Label("Нажмите любую клавишу (Esc — отмена)", _mutedStyle);
+                GUILayout.Label(L("Press any key (Esc to cancel)", "Нажмите любую клавишу (Esc — отмена)"), _mutedStyle);
 
             GUILayout.EndVertical();
         }
 
-        private void DrawHotkeyBindRow(string label, RebindTarget target, KeyCode currentKey, Action<KeyCode> setKey)
+        private void DrawHotkeyBindRow(
+            string label,
+            RebindTarget target,
+            KeyCode currentKey,
+            ref KeyCode cachedKey,
+            ref string cachedKeyName,
+            Action<KeyCode> setKey)
         {
             bool capturing = _rebindingTarget == target;
-            string keyText = capturing
-                ? "Нажмите клавишу..."
-                : (currentKey == KeyCode.None ? "Не задана" : currentKey.ToString());
+            string keyText;
+            if (capturing)
+            {
+                keyText = L("Press a key...", "Нажмите клавишу...");
+            }
+            else if (currentKey == KeyCode.None)
+            {
+                keyText = L("Unbound", "Не задана");
+            }
+            else
+            {
+                if (cachedKey != currentKey || cachedKeyName == null)
+                {
+                    cachedKey = currentKey;
+                    cachedKeyName = currentKey.ToString();
+                }
+                keyText = cachedKeyName;
+            }
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label(label, _labelStyle, GUILayout.Width(120f));
+            GUILayout.Label(label, _labelStyle, GUILayout.Width(124f));
             if (GUILayout.Button(keyText, capturing ? _activeButtonStyle : _buttonStyle, GUILayout.Height(22f)))
                 _rebindingTarget = capturing ? RebindTarget.None : target;
             if (GUILayout.Button("×", _buttonStyle, GUILayout.Width(24f), GUILayout.Height(22f)))
@@ -506,32 +589,37 @@ namespace TSDynamicFoV.UI
         private void DrawSourceCard()
         {
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Источники зрения", _sectionStyle);
+            GUILayout.Label(L("Vision Sources", "Источники зрения"), _sectionStyle);
 
             VisionSourceMode currentMode = _settings.SourceMode.Value;
             GUILayout.BeginHorizontal();
-            DrawModeButton("Авто", VisionSourceMode.Auto, currentMode);
-            DrawModeButton("Выбранная", VisionSourceMode.SelectedOnly, currentMode);
-            DrawModeButton("Мои", VisionSourceMode.OwnedCreatures, currentMode);
-            DrawModeButton("Партия", VisionSourceMode.ActiveParty, currentMode);
+            DrawModeButton(L("Auto", "Авто"), VisionSourceMode.Auto, currentMode);
+            DrawModeButton(L("Selected", "Выбранная"), VisionSourceMode.SelectedOnly, currentMode);
+            DrawModeButton(L("Owned", "Мои"), VisionSourceMode.OwnedCreatures, currentMode);
+            DrawModeButton(L("Party", "Партия"), VisionSourceMode.ActiveParty, currentMode);
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);
             bool currentGmPreview = _settings.GmPreviewSelected.Value;
             bool nextGmPreview = GUILayout.Toggle(
                 currentGmPreview,
-                " Превью в режиме ГМ (по выбранной мини)");
+                L(" GM preview from selected miniature", " Превью в режиме ГМ (по выбранной мини)"));
             if (nextGmPreview != currentGmPreview)
                 _settings.GmPreviewSelected.Value = nextGmPreview;
 
+            bool ru = IsRu;
             float defRange = _settings.DefaultVisionRangeTiles.Value;
-            int feet = Mathf.RoundToInt(defRange * 5f);
-            float nextDefRange = DrawSliderRow(
-                $"Дальность зрения: {defRange:0.#} тайл. ({feet} фт)",
-                defRange,
-                4f,
-                60f,
-                0.5f);
+            if (_cachedRangeCaption == null || Math.Abs(_cachedRangeVal - defRange) > 0.0001f || _cachedRangeRu != ru)
+            {
+                _cachedRangeVal = defRange;
+                _cachedRangeRu = ru;
+                int feet = Mathf.RoundToInt(defRange * 5f);
+                _cachedRangeCaption = ru
+                    ? $"Дальность зрения: {defRange:0.#} тайл. ({feet} фт)"
+                    : $"Vision range: {defRange:0.#} tiles ({feet} ft)";
+            }
+
+            float nextDefRange = DrawSliderRow(_cachedRangeCaption, defRange, 4f, 60f, 0.5f);
             if (Mathf.Abs(nextDefRange - defRange) > 0.0001f)
             {
                 _settings.DefaultVisionRangeTiles.Value = nextDefRange;
@@ -540,15 +628,22 @@ namespace TSDynamicFoV.UI
             }
 
             if (UsesVisionLimit)
-                GUILayout.Label("Toggle Vision Limit активен для источника. Используется дальность миниатюры.", _mutedStyle);
+                GUILayout.Label(
+                    L("Toggle Vision Limit is active for a source. Using the miniature's vision range.",
+                      "Toggle Vision Limit активен для источника. Используется дальность миниатюры."),
+                    _mutedStyle);
 
             float fadeRange = _settings.RangeFadeTiles.Value;
-            float nextFadeRange = DrawSliderRow(
-                $"Затухание границы: {fadeRange:0.0} тайл.",
-                fadeRange,
-                0.2f,
-                10f,
-                0.1f);
+            if (_cachedFadeCaption == null || Math.Abs(_cachedFadeVal - fadeRange) > 0.0001f || _cachedFadeRu != ru)
+            {
+                _cachedFadeVal = fadeRange;
+                _cachedFadeRu = ru;
+                _cachedFadeCaption = ru
+                    ? $"Затухание границы: {fadeRange:0.0} тайл."
+                    : $"Edge fade: {fadeRange:0.0} tiles";
+            }
+
+            float nextFadeRange = DrawSliderRow(_cachedFadeCaption, fadeRange, 0.2f, 10f, 0.1f);
             if (Mathf.Abs(nextFadeRange - fadeRange) > 0.0001f)
                 _settings.RangeFadeTiles.Value = nextFadeRange;
 
@@ -558,15 +653,15 @@ namespace TSDynamicFoV.UI
         private void DrawQualityCard()
         {
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Локальная графика", _sectionStyle);
+            GUILayout.Label(L("Local Graphics", "Локальная графика"), _sectionStyle);
 
-            GUILayout.Label("Метод рендера", _mutedStyle);
+            GUILayout.Label(L("Render Method", "Метод рендера"), _mutedStyle);
             FoVRenderBackend backend = _settings.RenderBackend.Value;
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Карта / PCSS", backend == FoVRenderBackend.Custom ? _activeButtonStyle : _buttonStyle) &&
+            if (GUILayout.Button(L("Shadow Map / PCSS", "Карта / PCSS"), backend == FoVRenderBackend.Custom ? _activeButtonStyle : _buttonStyle) &&
                 backend != FoVRenderBackend.Custom)
                 _settings.RenderBackend.Value = FoVRenderBackend.Custom;
-            if (GUILayout.Button("Нативный", backend == FoVRenderBackend.Native ? _activeButtonStyle : _buttonStyle) &&
+            if (GUILayout.Button(L("Native", "Нативный"), backend == FoVRenderBackend.Native ? _activeButtonStyle : _buttonStyle) &&
                 backend != FoVRenderBackend.Native)
                 _settings.RenderBackend.Value = FoVRenderBackend.Native;
             GUILayout.EndHorizontal();
@@ -574,13 +669,13 @@ namespace TSDynamicFoV.UI
             GUILayout.Space(4f);
             if (_settings.RenderBackend.Value == FoVRenderBackend.Native)
             {
-                GUILayout.Label("Фильтр нативных теней", _mutedStyle);
+                GUILayout.Label(L("Native Shadow Filter", "Фильтр нативных теней"), _mutedStyle);
                 NativeShadowQuality nativeQuality = _settings.NativeShadows.Value;
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Мягкие", nativeQuality == NativeShadowQuality.Soft ? _activeButtonStyle : _buttonStyle) &&
+                if (GUILayout.Button(L("Soft", "Мягкие"), nativeQuality == NativeShadowQuality.Soft ? _activeButtonStyle : _buttonStyle) &&
                     nativeQuality != NativeShadowQuality.Soft)
                     _settings.NativeShadows.Value = NativeShadowQuality.Soft;
-                if (GUILayout.Button("Жёсткие", nativeQuality == NativeShadowQuality.Hard ? _activeButtonStyle : _buttonStyle) &&
+                if (GUILayout.Button(L("Hard", "Жёсткие"), nativeQuality == NativeShadowQuality.Hard ? _activeButtonStyle : _buttonStyle) &&
                     nativeQuality != NativeShadowQuality.Hard)
                     _settings.NativeShadows.Value = NativeShadowQuality.Hard;
                 GUILayout.EndHorizontal();
@@ -588,23 +683,29 @@ namespace TSDynamicFoV.UI
                 GUILayout.Space(4f);
                 if (QualitySettings.shadows == ShadowQuality.Disable)
                 {
-                    GUILayout.Label("Тени отключены в настройках TaleSpire. Включите тени в игре или выберите «Карта / PCSS».", _mutedStyle);
+                    GUILayout.Label(
+                        L("Shadows are disabled in TaleSpire graphics settings. Enable shadows or switch to Shadow Map / PCSS.",
+                          "Тени отключены в настройках TaleSpire. Включите тени в игре или выберите «Карта / PCSS»."),
+                        _mutedStyle);
                 }
                 else
                 {
-                    GUILayout.Label("Разрешение и дистанция теней задаются настройками графики TaleSpire.", _mutedStyle);
+                    GUILayout.Label(
+                        L("Shadow resolution and distance are controlled by TaleSpire graphics settings.",
+                          "Разрешение и дистанция теней задаются настройками графики TaleSpire."),
+                        _mutedStyle);
                 }
 
                 GUILayout.EndVertical();
                 return;
             }
 
-            GUILayout.Label("Фильтр теней", _mutedStyle);
+            GUILayout.Label(L("Shadow Filter", "Фильтр теней"), _mutedStyle);
             PcfQuality currentPcf = _settings.PcfQualityMode.Value;
             GUILayout.BeginHorizontal();
-            DrawPcfButton("Быстро (1)", PcfQuality.Fast1Tap, currentPcf);
-            DrawPcfButton("Баланс (4)", PcfQuality.Balanced5Tap, currentPcf);
-            DrawPcfButton("Плавно (9)", PcfQuality.Smooth9Tap, currentPcf);
+            DrawPcfButton(L("Fast (1)", "Быстро (1)"), PcfQuality.Fast1Tap, currentPcf);
+            DrawPcfButton(L("Balanced (4)", "Баланс (4)"), PcfQuality.Balanced5Tap, currentPcf);
+            DrawPcfButton(L("Smooth (9)", "Плавно (9)"), PcfQuality.Smooth9Tap, currentPcf);
             DrawPcfButton("PCSS", PcfQuality.Pcss, currentPcf);
             GUILayout.EndHorizontal();
 
@@ -612,7 +713,7 @@ namespace TSDynamicFoV.UI
                 DrawPcssQuality();
 
             GUILayout.Space(2f);
-            GUILayout.Label("Разрешение карты теней", _mutedStyle);
+            GUILayout.Label(L("Shadow Map Resolution", "Разрешение карты теней"), _mutedStyle);
             CubemapResolutionOption currentRes = _settings.CubemapResolution.Value;
             GUILayout.BeginHorizontal();
             DrawResolutionButton("256", CubemapResolutionOption.Res256, currentRes);
@@ -620,14 +721,14 @@ namespace TSDynamicFoV.UI
             DrawResolutionButton("1024", CubemapResolutionOption.Res1024, currentRes);
             GUILayout.EndHorizontal();
 
-            GUILayout.Label("Обновление при движении", _mutedStyle);
+            GUILayout.Label(L("Movement Updates", "Обновление при движении"), _mutedStyle);
             DragUpdateMode dragMode = _settings.DragMode.Value;
             GUILayout.BeginHorizontal();
-            DrawDragModeButton("При стопе", DragUpdateMode.OnStop, dragMode);
-            DrawDragModeButton("15 Гц", DragUpdateMode.Reduced, dragMode);
-            DrawDragModeButton("30 Гц", DragUpdateMode.Smooth, dragMode);
-            DrawDragModeButton("60 Гц", DragUpdateMode.Smooth60Hz, dragMode);
-            DrawDragModeButton("Сразу", DragUpdateMode.Immediate, dragMode);
+            DrawDragModeButton(L("On Stop", "При стопе"), DragUpdateMode.OnStop, dragMode);
+            DrawDragModeButton(L("15 Hz", "15 Гц"), DragUpdateMode.Reduced, dragMode);
+            DrawDragModeButton(L("30 Hz", "30 Гц"), DragUpdateMode.Smooth, dragMode);
+            DrawDragModeButton(L("60 Hz", "60 Гц"), DragUpdateMode.Smooth60Hz, dragMode);
+            DrawDragModeButton(L("Instant", "Сразу"), DragUpdateMode.Immediate, dragMode);
             GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
@@ -647,17 +748,17 @@ namespace TSDynamicFoV.UI
 
         private void DrawPcssQuality()
         {
-            GUILayout.Label("Качество рендера PCSS", _mutedStyle);
+            GUILayout.Label(L("PCSS Render Resolution", "Качество рендера PCSS"), _mutedStyle);
             var current = _settings.PcssResolution.Value;
             bool supportsHalf = ScreenSpaceFoVRenderer.SupportsHalfResolution;
             GUILayout.BeginHorizontal();
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && supportsHalf;
-            if (GUILayout.Button("Низкое · 50%", supportsHalf && current == PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
+            if (GUILayout.Button(L("Low · 50%", "Низкое · 50%"), supportsHalf && current == PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
                 current != PcssRenderResolution.Half)
                 _settings.PcssResolution.Value = PcssRenderResolution.Half;
             GUI.enabled = wasEnabled;
-            if (GUILayout.Button("Высокое · 100%", !supportsHalf || current != PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
+            if (GUILayout.Button(L("High · 100%", "Высокое · 100%"), !supportsHalf || current != PcssRenderResolution.Half ? _activeButtonStyle : _buttonStyle) &&
                 current != PcssRenderResolution.Full)
                 _settings.PcssResolution.Value = PcssRenderResolution.Full;
             GUILayout.EndHorizontal();
@@ -755,6 +856,18 @@ namespace TSDynamicFoV.UI
             _activeButtonStyle.normal.background = _accentTex;
             _activeButtonStyle.hover.background = _accentTex;
             _activeButtonStyle.normal.textColor = Color.white;
+
+            _langButtonStyle = new GUIStyle(_buttonStyle)
+            {
+                fontSize = 11,
+                padding = new RectOffset(3, 3, 2, 2)
+            };
+
+            _langActiveButtonStyle = new GUIStyle(_activeButtonStyle)
+            {
+                fontSize = 11,
+                padding = new RectOffset(3, 3, 2, 2)
+            };
 
             _nameFieldStyle = new GUIStyle(GUI.skin.textField)
             {

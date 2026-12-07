@@ -20,7 +20,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.2.2";
+        public const string PluginVersion = "1.2.3";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -51,15 +51,18 @@ namespace TSDynamicFoV
         {
             Instance = this;
             LogSource = Logger;
+            useGUILayout = false;
 
             InjectionFlagHelper.Initialize(this, Logger);
+
+            // Disable automatic synchronous disk writes before binding/migrating config entries
+            // so startup never stalls on repeated rewrites or throws unhandled I/O exceptions.
+            Config.SaveOnConfigSet = false;
             _settings = new FoVSettings(Config);
             _presetStore = new PresetStore(Config);
             _presets = new PresetSession(_presetStore.Load());
-
-            // Debounce disk writes so dragging sliders in OnGUI never blocks on synchronous I/O.
-            Config.SaveOnConfigSet = false;
             Config.SettingChanged += OnConfigSettingChanged;
+            FlushConfigToDisk();
 
             _presetSync = new PresetPhotonSync(_presets, Logger);
 
@@ -93,6 +96,7 @@ namespace TSDynamicFoV
             if (_saveConfigAt >= 0f && now >= _saveConfigAt)
                 FlushConfigToDisk();
             HandleHotkeys();
+            SyncGuiLayoutState();
 
             if (!_shaderReady)
             {
@@ -122,7 +126,7 @@ namespace TSDynamicFoV
 
             VisionSourceMode sourceMode = _settings.SourceMode.Value;
             TaleSpireVisionBridge.CollectVisionCandidates(
-                sourceMode, isGmMode, 0f, _settingsWindow.IsOpen, _candidates);
+                sourceMode, isGmMode, 0f, includeNames: false, _candidates, boardSyncCounter);
             FoVLogic.SelectActiveSources(
                 _candidates,
                 sourceMode,
@@ -250,9 +254,24 @@ namespace TSDynamicFoV
             }
         }
 
+        private void SyncGuiLayoutState()
+        {
+            bool needsGui = _settingsWindow != null && _settingsWindow.NeedsGuiPass;
+            if (useGUILayout != needsGui)
+                useGUILayout = needsGui;
+        }
+
         private void OnGUI()
         {
-            _settingsWindow?.Draw();
+            if (_settingsWindow == null || !_settingsWindow.NeedsGuiPass)
+            {
+                if (useGUILayout)
+                    useGUILayout = false;
+                return;
+            }
+
+            _settingsWindow.Draw();
+            SyncGuiLayoutState();
         }
 
         private void OnApplicationFocus(bool hasFocus)

@@ -23,6 +23,13 @@ public static class BuildFoVBundle
             return;
         }
 
+        if (ShaderUtil.ShaderHasError(shader))
+        {
+            Debug.LogError("[TSDynamicFoV] Shader has compilation errors: " + shaderAssetPath);
+            EditorApplication.Exit(4);
+            return;
+        }
+
         if (Directory.Exists(outDir))
             Directory.Delete(outDir, true);
         Directory.CreateDirectory(outDir);

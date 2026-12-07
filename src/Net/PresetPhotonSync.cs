@@ -76,6 +76,16 @@ namespace TSDynamicFoV.Net
             private readonly Queue<(int sender, byte[] data)> _inbox = new Queue<(int, byte[])>();
             private readonly HashSet<int> _gmActors = new HashSet<int>();
             private readonly HashSet<int> _roomActors = new HashSet<int>();
+            private readonly int[] _singleTarget = new int[1];
+            private readonly RaiseEventOptions _broadcastOptions = new RaiseEventOptions
+            {
+                CachingOption = EventCaching.DoNotCache,
+                Receivers = ReceiverGroup.Others
+            };
+            private readonly RaiseEventOptions _targetOptions = new RaiseEventOptions
+            {
+                CachingOption = EventCaching.DoNotCache
+            };
             private readonly Func<int, byte[], bool> _send;
             private float _nextRosterCheck;
             private Guid _board;
@@ -87,6 +97,7 @@ namespace TSDynamicFoV.Net
                 _session = session;
                 _log = log;
                 _send = Send;
+                _targetOptions.TargetActors = _singleTarget;
                 PhotonNetwork.OnEventCall += OnEvent;
             }
 
@@ -104,9 +115,25 @@ namespace TSDynamicFoV.Net
             public void Tick(float now, Guid board, int localActor)
             {
                 bool gm = TaleSpireVisionBridge.IsLocalUserGm();
-                bool incoming;
-                lock (_inbox) incoming = _inbox.Count > 0;
-                if (incoming || _board != board || _localActor != localActor || _localGm != gm || now >= _nextRosterCheck)
+                bool incoming = false;
+                bool hasUnknownSender = false;
+                lock (_inbox)
+                {
+                    if (_inbox.Count > 0)
+                    {
+                        incoming = true;
+                        foreach (var queued in _inbox)
+                        {
+                            if (!_roomActors.Contains(queued.sender))
+                            {
+                                hasUnknownSender = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (hasUnknownSender || _board != board || _localActor != localActor || _localGm != gm || now >= _nextRosterCheck)
                 {
                     _board = board;
                     _localActor = localActor;
@@ -119,13 +146,34 @@ namespace TSDynamicFoV.Net
                         _roomActors.Add(localActor);
                         if (gm) _gmActors.Add(localActor);
                     }
-                    foreach (var player in PhotonNetwork.otherPlayers)
+
+                    var photonToClient = BoardSessionManager.PhotonIdToClientGuid;
+                    var clientsModes = BoardSessionManager.ClientsModes;
+                    var clientsPlayers = BoardSessionManager.ClientsPlayerGuids;
+                    var others = PhotonNetwork.otherPlayers;
+                    if (others != null)
                     {
-                        if (player == null || player.IsInactive || player.ID <= 0) continue;
-                        _roomActors.Add(player.ID);
-                        if (BoardSessionManager.PhotonIdToClientGuid.TryGetValue(player.ID, out var client) &&
-                            BoardSessionManager.ClientsModes.TryGetValue(client, out var mode) && mode == ClientMode.GameMaster)
-                            _gmActors.Add(player.ID);
+                        for (int i = 0; i < others.Length; i++)
+                        {
+                            var player = others[i];
+                            if (player == null || player.IsInactive || player.ID <= 0) continue;
+                            _roomActors.Add(player.ID);
+                            if (photonToClient == null || !photonToClient.TryGetValue(player.ID, out var client))
+                                continue;
+
+                            bool isRemoteGm = clientsModes != null &&
+                                clientsModes.TryGetValue(client, out var mode) &&
+                                mode == ClientMode.GameMaster;
+                            if (!isRemoteGm && clientsPlayers != null &&
+                                clientsPlayers.TryGetValue(client, out var playerId) &&
+                                CampaignSessionManager.HasInstance)
+                            {
+                                isRemoteGm = CampaignSessionManager.AreAnyOfPlayersClientsInGmMode(playerId);
+                            }
+
+                            if (isRemoteGm)
+                                _gmActors.Add(player.ID);
+                        }
                     }
                     _session.SetRoom(board, localActor, gm, _gmActors, _roomActors);
                 }
@@ -147,9 +195,16 @@ namespace TSDynamicFoV.Net
 
             private bool Send(int actor, byte[] data)
             {
-                var options = new RaiseEventOptions { CachingOption = EventCaching.DoNotCache };
-                if (actor > 0) options.TargetActors = new[] { actor };
-                else options.Receivers = ReceiverGroup.Others;
+                RaiseEventOptions options;
+                if (actor > 0)
+                {
+                    _singleTarget[0] = actor;
+                    options = _targetOptions;
+                }
+                else
+                {
+                    options = _broadcastOptions;
+                }
                 try { return PhotonNetwork.RaiseEvent(EventCode, data, true, options); }
                 catch (Exception e)
                 {

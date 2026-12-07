@@ -56,8 +56,9 @@ namespace TSDynamicFoV.TaleSpire
 
             try
             {
-                if (string.Equals(SceneManager.GetActiveScene().name, LoginSceneName, StringComparison.Ordinal))
-                    TryApplyLoginBadge();
+                Scene activeScene = SceneManager.GetActiveScene();
+                if (string.Equals(activeScene.name, LoginSceneName, StringComparison.Ordinal))
+                    TryApplyLoginBadge(activeScene);
             }
             catch (Exception ex)
             {
@@ -68,7 +69,7 @@ namespace TSDynamicFoV.TaleSpire
         private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             if (string.Equals(scene.name, LoginSceneName, StringComparison.Ordinal))
-                TryApplyLoginBadge();
+                TryApplyLoginBadge(scene);
         }
 
         private static void OnSceneUnloaded(Scene scene)
@@ -80,11 +81,11 @@ namespace TSDynamicFoV.TaleSpire
             }
         }
 
-        private static void TryApplyLoginBadge()
+        private static void TryApplyLoginBadge(Scene scene)
         {
             try
             {
-                TMP_Text[] texts = UnityEngine.Object.FindObjectsOfType<TMP_Text>();
+                TMP_Text[] texts = UnityEngine.Object.FindObjectsOfType<TMP_Text>(true);
                 if (texts == null)
                     return;
 
@@ -92,7 +93,9 @@ namespace TSDynamicFoV.TaleSpire
                 for (int i = 0; i < texts.Length; i++)
                 {
                     TMP_Text candidate = texts[i];
-                    if (candidate != null && string.Equals(candidate.name, CopyrightTextObjectName, StringComparison.Ordinal))
+                    if (candidate != null &&
+                        candidate.gameObject.scene == scene &&
+                        string.Equals(candidate.name, CopyrightTextObjectName, StringComparison.Ordinal))
                     {
                         target = candidate;
                         break;

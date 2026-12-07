@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <!-- Midnight-slate suite background (matches TSDynamicLights / TaleSpire suite) -->
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#19354d"/>
+      <stop offset="100%" stop-color="#0b1622"/>
+    </linearGradient>
+
+    <!-- Radial ambient aura behind eye & vision fan -->
+    <radialGradient id="ambientGlow" cx="50%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#5cb8ff" stop-opacity="0.42"/>
+      <stop offset="48%" stop-color="#2c84d6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#123a63" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Luminous Field-of-View cone gradient radiating from the eye origin (128, 178) -->
+    <radialGradient id="visionCone" cx="128" cy="178" r="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eefaff" stop-opacity="0.98"/>
+      <stop offset="30%" stop-color="#8ad7ff" stop-opacity="0.80"/>
+      <stop offset="68%" stop-color="#43a4f0" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#2473c4" stop-opacity="0.24"/>
+    </radialGradient>
+
+    <!-- Metallic silver-ice frame gradients -->
+    <linearGradient id="metalLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f2f9ff"/>
+      <stop offset="55%" stop-color="#cfe8fa"/>
+      <stop offset="100%" stop-color="#8bb8d9"/>
+    </linearGradient>
+    <linearGradient id="metalMid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d5ecfc"/>
+      <stop offset="100%" stop-color="#6e9fc4"/>
+    </linearGradient>
+
+    <!-- Top-down architectural dungeon pillar gradients -->
+    <linearGradient id="pillarBase" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8ab7d8"/>
+      <stop offset="100%" stop-color="#3c6282"/>
+    </linearGradient>
+    <linearGradient id="pillarCap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e3f3ff"/>
+      <stop offset="100%" stop-color="#9cc6e3"/>
+    </linearGradient>
+
+    <!-- Eye socket & radiant cyan-blue iris -->
+    <radialGradient id="scleraGrad" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#1d476e"/>
+      <stop offset="100%" stop-color="#091624"/>
+    </radialGradient>
+    <radialGradient id="irisGrad" cx="46%" cy="42%" r="58%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="28%" stop-color="#a6e8ff"/>
+      <stop offset="68%" stop-color="#3ca2f5"/>
+      <stop offset="100%" stop-color="#134e8c"/>
+    </radialGradient>
+
+    <!-- Clip strictly to the 108-degree vision cone sector (center 128,178; r=142) -->
+    <!-- -144 deg: cos=-0.8090, sin=-0.5878 -> (13.1, 94.5); -36 deg -> (242.9, 94.5) -->
+    <clipPath id="coneClip">
+      <path d="M 128 178 L 13.1 94.5 A 142 142 0 0 1 242.9 94.5 Z"/>
+    </clipPath>
+
+    <!-- Mask that carves physically accurate radial shadow wedges out of the vision cone -->
+    <mask id="shadowMask">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <!-- Soft penumbra halo for PCSS feel -->
+      <polygon points="68,110 -26,18 52,-36 98,86" fill="#505050"/>
+      <polygon points="162,74 192,-36 274,12 192,98" fill="#505050"/>
+      <!-- Crisp dark umbra shadow wedges behind both obstacles -->
+      <polygon points="68,110 -17.5,13 59.8,-31.2 98,86" fill="#060606"/>
+      <polygon points="162,74 196.4,-31.1 265.4,6.2 192,98" fill="#060606"/>
+    </mask>
+  </defs>
+
+  <!-- Background -->
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <circle cx="128" cy="166" r="145" fill="url(#ambientGlow)"/>
+
+  <!-- Subtle tabletop range rings for VTT / FoV spatial cue -->
+  <g fill="none" stroke="#36658c" stroke-opacity="0.28" stroke-width="1.5">
+    <circle cx="128" cy="178" r="64"/>
+    <circle cx="128" cy="178" r="103"/>
+    <circle cx="128" cy="178" r="142"/>
+  </g>
+
+  <!-- Unlit / shadowed cone base silhouette -->
+  <path d="M 128 178 L 13.1 94.5 A 142 142 0 0 1 242.9 94.5 Z" fill="#06101a" opacity="0.78"/>
+
+  <!-- Illuminated Vision Cone with physically accurate shadow cutouts -->
+  <g clip-path="url(#coneClip)" mask="url(#shadowMask)">
+    <!-- Luminous FoV fan -->
+    <path d="M 128 178 L 13.1 94.5 A 142 142 0 0 1 242.9 94.5 Z" fill="url(#visionCone)"/>
+
+    <!-- Subtle radial sightline rays inside lit corridors -->
+    <line x1="128" y1="178" x2="128" y2="34" stroke="#e3f7ff" stroke-opacity="0.34" stroke-width="3"/>
+    <line x1="128" y1="178" x2="100" y2="38" stroke="#b3e7ff" stroke-opacity="0.20" stroke-width="2"/>
+    <line x1="128" y1="178" x2="156" y2="38" stroke="#b3e7ff" stroke-opacity="0.20" stroke-width="2"/>
+
+    <!-- Illuminated inner arc & bright outer rim -->
+    <circle cx="128" cy="178" r="103" fill="none" stroke="#d4f2ff" stroke-opacity="0.28" stroke-width="2"/>
+    <path d="M 13.1 94.5 A 142 142 0 0 1 242.9 94.5" fill="none" stroke="#9be0ff" stroke-opacity="0.92" stroke-width="6" stroke-linecap="butt"/>
+  </g>
+
+  <!-- Crisp outer cone boundary rays -->
+  <path d="M 128 178 L 13.1 94.5 M 128 178 L 242.9 94.5" stroke="#85d4ff" stroke-opacity="0.62" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Left top-down stone pillar obstacle casting the left shadow wedge -->
+  <g>
+    <rect x="68" y="86" width="30" height="24" rx="4" fill="url(#pillarBase)" stroke="#0c1926" stroke-width="4" stroke-linejoin="round"/>
+    <rect x="73" y="90" width="20" height="15" rx="2" fill="url(#pillarCap)" stroke="#2c5373" stroke-width="1.2"/>
+    <!-- Bright rim highlight on edges facing the eye -->
+    <path d="M 71 108 L 96 108 L 96 89" fill="none" stroke="#f0f9ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
+  </g>
+
+  <!-- Right top-down stone pillar obstacle casting the right shadow wedge -->
+  <g>
+    <rect x="162" y="74" width="30" height="24" rx="4" fill="url(#pillarBase)" stroke="#0c1926" stroke-width="4" stroke-linejoin="round"/>
+    <rect x="167" y="78" width="20" height="15" rx="2" fill="url(#pillarCap)" stroke="#2c5373" stroke-width="1.2"/>
+    <!-- Bright rim highlight on edges facing the eye -->
+    <path d="M 164 77 L 164 96 L 189 96" fill="none" stroke="#f0f9ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
+  </g>
+
+  <!-- Bold stylized Silver-Ice Eye (vision origin) -->
+  <g>
+    <!-- Outer metallic eyelid bezel -->
+    <path d="M 52 178 Q 128 124 204 178 Q 128 232 52 178 Z" fill="url(#metalLight)" stroke="#0c1926" stroke-width="5" stroke-linejoin="round"/>
+
+    <!-- Inner dark eye cavity -->
+    <path d="M 68 178 Q 128 139 188 178 Q 128 217 68 178 Z" fill="url(#scleraGrad)" stroke="#0c1926" stroke-width="3.5" stroke-linejoin="round"/>
+
+    <!-- Glowing sky-blue iris -->
+    <circle cx="128" cy="178" r="24" fill="url(#irisGrad)" stroke="#0c1926" stroke-width="3"/>
+
+    <!-- Subtle inner iris ring -->
+    <circle cx="128" cy="178" r="18" fill="none" stroke="#e0f7ff" stroke-opacity="0.60" stroke-width="1.5"/>
+
+    <!-- Deep slate pupil -->
+    <circle cx="128" cy="178" r="10" fill="#07121e"/>
+
+    <!-- Crisp specular highlights -->
+    <circle cx="121" cy="171" r="5" fill="#ffffff" opacity="0.96"/>
+    <circle cx="135" cy="184" r="2.2" fill="#bfefff" opacity="0.85"/>
+  </g>
+</svg>

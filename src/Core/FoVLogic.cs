@@ -85,6 +85,14 @@ namespace TSDynamicFoV.Core
     {
         public const int MaxSupportedSources = 12;
 
+        private enum CandidateFilter
+        {
+            SelectedOnly,
+            Owned,
+            Party,
+            SelectedNonHidden
+        }
+
         public static void SelectActiveSources(
             IReadOnlyList<VisionCandidate> candidates,
             VisionSourceMode mode,
@@ -107,7 +115,8 @@ namespace TSDynamicFoV.Core
             switch (mode)
             {
                 case VisionSourceMode.SelectedOnly:
-                    AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                    AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
+                        CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
                     break;
 
                 case VisionSourceMode.OwnedCreatures:
@@ -117,10 +126,12 @@ namespace TSDynamicFoV.Core
                         cap,
                         defaultRangeTiles,
                         captureRangeTiles,
-                        c => c.IsOwnedOrControlled && (!c.IsHidden || isGmMode));
+                        CandidateFilter.Owned,
+                        includeHidden: isGmMode);
 
                     if (output.Count == 0 && isGmMode && gmPreviewSelected)
-                        AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                        AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
+                            CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
                     break;
 
                 case VisionSourceMode.ActiveParty:
@@ -130,7 +141,8 @@ namespace TSDynamicFoV.Core
                         cap,
                         defaultRangeTiles,
                         captureRangeTiles,
-                        c => c.IsInActiveParty && (!c.IsHidden || isGmMode));
+                        CandidateFilter.Party,
+                        includeHidden: isGmMode);
                     break;
 
                 case VisionSourceMode.Auto:
@@ -138,7 +150,8 @@ namespace TSDynamicFoV.Core
                     if (isGmMode)
                     {
                         if (gmPreviewSelected)
-                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected);
+                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
+                                CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
                     }
                     else
                     {
@@ -148,13 +161,30 @@ namespace TSDynamicFoV.Core
                             cap,
                             defaultRangeTiles,
                             captureRangeTiles,
-                            c => c.IsOwnedOrControlled && !c.IsHidden);
+                            CandidateFilter.Owned,
+                            includeHidden: false);
 
                         if (output.Count == 0)
-                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && !c.IsHidden);
+                            AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
+                                CandidateFilter.SelectedNonHidden, onlySelected: false, includeHidden: false);
                     }
                     break;
             }
+        }
+
+        private static bool MatchesFilter(in VisionCandidate c, CandidateFilter filter, bool onlySelected, bool includeHidden)
+        {
+            if (onlySelected && !c.IsSelected)
+                return false;
+
+            return filter switch
+            {
+                CandidateFilter.SelectedOnly => c.IsSelected,
+                CandidateFilter.Owned => c.IsOwnedOrControlled && (!c.IsHidden || includeHidden),
+                CandidateFilter.Party => c.IsInActiveParty && (!c.IsHidden || includeHidden),
+                CandidateFilter.SelectedNonHidden => c.IsSelected && !c.IsHidden,
+                _ => false
+            };
         }
 
         private static void AddMatchingPrioritizingSelected(
@@ -163,11 +193,12 @@ namespace TSDynamicFoV.Core
             int maxSources,
             float defaultRangeTiles,
             float captureRangeTiles,
-            Func<VisionCandidate, bool> predicate)
+            CandidateFilter filter,
+            bool includeHidden)
         {
-            AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, c => c.IsSelected && predicate(c));
+            AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, filter, onlySelected: true, includeHidden);
             if (output.Count < maxSources)
-                AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, predicate);
+                AddMatching(candidates, output, maxSources, defaultRangeTiles, captureRangeTiles, filter, onlySelected: false, includeHidden);
         }
 
         private static void AddMatching(
@@ -176,7 +207,9 @@ namespace TSDynamicFoV.Core
             int maxSources,
             float defaultRangeTiles,
             float captureRangeTiles,
-            Func<VisionCandidate, bool> predicate)
+            CandidateFilter filter,
+            bool onlySelected,
+            bool includeHidden)
         {
             for (int i = 0; i < candidates.Count; i++)
             {
@@ -184,7 +217,7 @@ namespace TSDynamicFoV.Core
                     break;
 
                 VisionCandidate candidate = candidates[i];
-                if (string.IsNullOrWhiteSpace(candidate.Id) || !predicate(candidate))
+                if (string.IsNullOrWhiteSpace(candidate.Id) || !MatchesFilter(in candidate, filter, onlySelected, includeHidden))
                     continue;
 
                 bool seen = false;

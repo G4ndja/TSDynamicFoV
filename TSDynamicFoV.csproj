@@ -5,6 +5,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>TSDynamicFoV</AssemblyName>
     <RootNamespace>TSDynamicFoV</RootNamespace>
+    <Version>1.2.3</Version>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>

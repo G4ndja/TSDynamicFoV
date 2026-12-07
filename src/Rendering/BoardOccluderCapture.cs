@@ -9,8 +9,41 @@ using Object = UnityEngine.Object;
 
 namespace TSDynamicFoV.Rendering
 {
+    /// <summary>
+    /// Transient scratch buffer for TS_Zone_MasterTransformBuffer shared across all capture slots.
+    /// Because CaptureSlot runs zone.Cull and _draw.Render synchronously, one growing buffer serves
+    /// all 12 slots instead of allocating up to 12 full-board structured buffers in VRAM.
+    /// </summary>
+    internal sealed class SharedTransformBuffer : IDisposable
+    {
+        public ComputeBuffer Buffer { get; private set; }
+        public int Generation { get; private set; }
+
+        public void EnsureCapacity(int required)
+        {
+            if (Buffer != null && required <= Buffer.count)
+                return;
+
+            Buffer?.Release();
+            int count = checked((required + 1023) / 1024 * 1024);
+            Buffer = new ComputeBuffer(count, 64, ComputeBufferType.Structured);
+            Generation++;
+        }
+
+        public void Dispose()
+        {
+            if (Buffer != null)
+            {
+                Buffer.Release();
+                Buffer = null;
+                Generation++;
+            }
+        }
+    }
+
     // Read live board geometry with the same culling kernel as native view maps, but keep
-    // the capture's counters, offsets, transform buffer and draw commands separate from board rendering.
+    // the capture's counters, offsets, and draw commands separate from board rendering while
+    // sharing the transient master transform scratch buffer across slots.
     internal sealed class BoardOccluderCapture : IDisposable
     {
         private static readonly int MasterTransforms = Shader.PropertyToID("TS_Zone_MasterTransformBuffer");
@@ -24,16 +57,18 @@ namespace TSDynamicFoV.Rendering
         private readonly ComputeShader _cull;
         private readonly int _kernel;
         private readonly CubemapFaceCommands _draw;
+        private readonly SharedTransformBuffer _sharedTransforms;
         private int[] _counts = Array.Empty<int>();
         private int[] _lastCounts = Array.Empty<int>();
         private int[] _offsets;
         private IndirectInstancingArgs[] _initialArgs;
-        private ComputeBuffer _offsetBuffer, _transforms;
+        private ComputeBuffer _offsetBuffer;
         private GraphicsBuffer _template, _args;
+        private int _transformsGeneration = -1;
         private bool _layoutDirty = true;
         private int _floorRevision;
 
-        public BoardOccluderCapture(BoardPresentation board, ComputeShader prototype)
+        public BoardOccluderCapture(BoardPresentation board, ComputeShader prototype, SharedTransformBuffer sharedTransforms)
         {
             // TaleSpire exposes lookup by zone coordinate, but large placeables can extend outside
             // their owning zone. Read the live list once and use the native overlap bounds every capture.
@@ -41,6 +76,7 @@ namespace TSDynamicFoV.Rendering
             var zones = field?.GetValue(board);
             _zones = zones?.GetType().GetField("List")?.GetValue(zones) as BList<ZonePresentation>
                 ?? throw new NotSupportedException("Board zone list unavailable.");
+            _sharedTransforms = sharedTransforms ?? throw new ArgumentNullException(nameof(sharedTransforms));
             _kernel = prototype.FindKernel("TS_Zone_CullToFace");
             _cull = Object.Instantiate(prototype);
             _draw = new CubemapFaceCommands();
@@ -80,12 +116,12 @@ namespace TSDynamicFoV.Rendering
 
             // Match the native kernel's capacity for two matrices per face instance.
             int required = checked(2 * 6 * total);
-            if (_transforms == null || required > _transforms.count)
+            _sharedTransforms.EnsureCapacity(required);
+            if (_transformsGeneration != _sharedTransforms.Generation)
             {
                 _draw.Clear();
-                _transforms?.Release();
-                _transforms = new ComputeBuffer(checked((required + 1023) / 1024 * 1024), 64, ComputeBufferType.Structured);
-                _cull.SetBuffer(_kernel, MasterTransforms, _transforms);
+                _cull.SetBuffer(_kernel, MasterTransforms, _sharedTransforms.Buffer);
+                _transformsGeneration = _sharedTransforms.Generation;
                 _layoutDirty = true;
             }
             if (_layoutDirty || _floorRevision != FloorCaptureMeshes.Revision || CountsChanged(meshCount))
@@ -139,13 +175,21 @@ namespace TSDynamicFoV.Rendering
                 if (_counts[i] == 0) continue;
                 var renderer = PlaceableManager.GetAssetMeshRendererByGlobalIndex(i);
                 var mesh = OccluderCaptureMeshes.CaptureMesh(renderer, out uint proxyIndexCount);
-                // TaleSpire uses the visual submesh layout even for authored alternate occluders.
-                var args = new IndirectInstancingArgs(renderer.Mesh, renderer.SubMeshIndex);
-                if (proxyIndexCount != 0)
-                    args.IndexCountPerInstance = proxyIndexCount;
-                for (int face = 0; face < 6; ++face)
-                    _initialArgs[6 * i + face] = args;
-                _draw.AddMesh(mesh, renderer.SubMeshIndex, material, i, offset, faceStride, _transforms, _args);
+                if (mesh != null)
+                {
+                    // TaleSpire uses the visual submesh layout even for authored alternate occluders.
+                    var args = new IndirectInstancingArgs(renderer.Mesh, renderer.SubMeshIndex);
+                    if (proxyIndexCount != 0)
+                        args.IndexCountPerInstance = proxyIndexCount;
+                    for (int face = 0; face < 6; ++face)
+                        _initialArgs[6 * i + face] = args;
+                    _draw.AddMesh(mesh, renderer.SubMeshIndex, material, i, offset, faceStride, _sharedTransforms.Buffer, _args);
+                }
+                else
+                {
+                    for (int face = 0; face < 6; ++face)
+                        _initialArgs[6 * i + face] = default;
+                }
                 offset += _counts[i];
             }
             _template.SetData(_initialArgs);
@@ -158,7 +202,6 @@ namespace TSDynamicFoV.Rendering
         public void Dispose()
         {
             _draw.Dispose();
-            _transforms?.Release();
             _offsetBuffer?.Release();
             _template?.Dispose();
             _args?.Dispose();

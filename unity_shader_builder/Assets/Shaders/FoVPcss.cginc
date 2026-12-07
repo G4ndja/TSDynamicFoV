@@ -7,8 +7,9 @@ float3 PcssSeamTap(float3 ray, float slice, float3 planeNormal)
     float2 cell = clamp(floor((uv * 0.5 + 0.5) * _FoVCubeSize), 0.0, _FoVCubeSize - 1.0);
     float2 snapped = (cell + 0.5) * (2.0 / _FoVCubeSize) - 1.0;
     ray = n + u * snapped.x + v * snapped.y;
+    float3 unitRay = normalize(ray);
     return float3(SAMPLE_FOV_CUBE(ray, slice),
-                  dot(planeNormal, normalize(ray)), normalize(ray).y);
+                  dot(planeNormal, unitRay), unitRay.y);
 }
 
 float3 PcssLowSeamTap(float3 ray, float slice, float3 planeNormal)
@@ -19,8 +20,9 @@ float3 PcssLowSeamTap(float3 ray, float slice, float3 planeNormal)
     float2 cell = clamp(floor((uv * 0.5 + 0.5) * _FoVLowSize), 0.0, _FoVLowSize - 1.0);
     float2 snapped = (cell + 0.5) * (2.0 / _FoVLowSize) - 1.0;
     ray = n + u * snapped.x + v * snapped.y;
+    float3 unitRay = normalize(ray);
     return float3(SAMPLE_FOV_LOW(ray, slice),
-                  dot(planeNormal, normalize(ray)), normalize(ray).y);
+                  dot(planeNormal, unitRay), unitRay.y);
 }
 
 float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, float rawDepth,
@@ -65,7 +67,8 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
         ? (floor(lowTexel) + lowWideRadius + 1.0) * lowScale - 1.0
         : (footprintMin + 2.0 * wideRadius - 1.0);
 
-    bool hasCoarse = _FoVCoarseSize > 0.0 && all(footprintMin >= 0.0) && all(footprintMax < _FoVCubeSize);
+    bool hasCoarse = _FoVCoarseSize > 0.0;
+    bool crossesSeam = any(footprintMin < 0.0) || any(footprintMax >= _FoVCubeSize);
     float invBlockSpan = _FoVCoarseSize / _FoVCubeSize;
     int2 cMin = int2(0, 0);
     int2 cMax = int2(0, 0);
@@ -80,10 +83,12 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
     float earlyExitValue = 1.0;
 
     // Stage 1: Normal-free L1-cached RGBAHalf coarse lookup BEFORE reconstructing ReceiverNormal!
+    [branch]
     if (hasCoarse)
     {
-        cMin = int2(floor(footprintMin * invBlockSpan));
-        cMax = int2(floor(footprintMax * invBlockSpan));
+        int coarseMax = max(0, (int)_FoVCoarseSize - 1);
+        cMin = clamp(int2(floor(footprintMin * invBlockSpan)), int2(0, 0), int2(coarseMax, coarseMax));
+        cMax = clamp(int2(floor(footprintMax * invBlockSpan)), int2(0, 0), int2(coarseMax, coarseMax));
         float coarseStep = 2.0 / _FoVCoarseSize;
         globalMinDepth = 1e30;
         globalMaxDepth = 0.0;
@@ -161,12 +166,14 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
         uint coarseActiveMask = floorWeight >= 0.9999 ? maskAboveFloor : maskAny;
 
         // Stage 2: Exact normal-aware lit & solid-shadow early-outs
+        [branch]
         if (hasCoarse)
         {
-            float sxMin = (footprintMin.x + 0.5) * stepSize - 1.0;
-            float sxMax = (footprintMax.x + 0.5) * stepSize - 1.0;
-            float syMin = (footprintMin.y + 0.5) * stepSize - 1.0;
-            float syMax = (footprintMax.y + 0.5) * stepSize - 1.0;
+            float seamMargin = crossesSeam ? (dualScale ? lowStep : stepSize) : 0.0;
+            float sxMin = (footprintMin.x + 0.5) * stepSize - 1.0 - seamMargin;
+            float sxMax = (footprintMax.x + 0.5) * stepSize - 1.0 + seamMargin;
+            float syMin = (footprintMin.y + 0.5) * stepSize - 1.0 - seamMargin;
+            float syMax = (footprintMax.y + 0.5) * stepSize - 1.0 + seamMargin;
             float maxLenSq = 1.0 + max(sxMin * sxMin, sxMax * sxMax) + max(syMin * syMin, syMax * syMax);
 
             if (coarseActiveMask == 0u)
@@ -233,6 +240,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
         [branch]
         if (!resolved)
         {
+            [branch]
             if (dualScale)
             {
                 // Stage 3A: O(1) Dual-Scale PCSS for 512 and 1024!

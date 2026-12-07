@@ -23,7 +23,7 @@ if (Test-Path $LogFile) {
 Write-Host "=== Building TSDynamicFoV Shader AssetBundle ===" -ForegroundColor Cyan
 $proc = Start-Process -FilePath $UnityExe -ArgumentList @(
     "-batchmode",
-    "-nographics",
+    "-force-d3d11",
     "-quit",
     "-projectPath", "`"$UnityProjectDir`"",
     "-executeMethod", "BuildFoVBundle.Build",

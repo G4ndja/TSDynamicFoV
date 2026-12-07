@@ -53,9 +53,9 @@ namespace TSDynamicFoV.Presets
         }
 
         public static PresetLibrary Defaults() => new PresetLibrary(2,
-            new ShadowPreset("Данж", 85, 45, 20),
-            new ShadowPreset("Город", 45, 15, 5),
-            new ShadowPreset("Исследование", 60, 25, 12));
+            new ShadowPreset("Dungeon", 85, 45, 20),
+            new ShadowPreset("City", 45, 15, 5),
+            new ShadowPreset("Exploration", 60, 25, 12));
 
         public PresetLibrary Select(int index) => new PresetLibrary(index, _slots[0], _slots[1], _slots[2]);
 

@@ -1,5 +1,11 @@
 namespace TSDynamicFoV.Config
 {
+    public enum UiLanguage
+    {
+        En = 0,
+        Ru = 1
+    }
+
     public enum FoVRenderBackend
     {
         Custom = 0,

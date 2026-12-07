@@ -41,7 +41,7 @@ namespace VerifyDynamicFoV
             var result = player.Current.Active;
             check(writes == 2 && result.Name == named.Name && result.Darkness == 37 && result.Desaturation == 16 && result.CoolTint == 0,
                 "Latest name, selection and all percentages applied");
-            check(player.Current[1].Name == "Город" && player.Current[2].Darkness == local[2].Darkness, "Slots remain independent");
+            check(player.Current[1].Name == local[1].Name && player.Current[2].Darkness == local[2].Darkness, "Slots remain independent");
             player.Receive(7, first);
             check(player.Current.Active.Darkness == 37, "Stale update cannot roll back sliders");
             byte[] fake = PresetPacket.Encode(board, 99, local);
@@ -101,7 +101,8 @@ namespace VerifyDynamicFoV
             check(!ShadowPreset.IsValidName(" ") && !ShadowPreset.IsValidName("a\nb") && !ShadowPreset.IsValidName("a\uD800") &&
                 !ShadowPreset.IsValidName(new string('x', 29)), "Invalid names rejected");
 
-            // Modless lower-ID co-GM (actor 3) must not block modded co-GM (actor 9) from publishing to players (actor 20).
+            // Modless lower-ID co-GM (actor 3) must not block modded co-GM (actor 9) from publishing to players (actor 20),
+            // while frame 0 defers broadcasting by one probe RTT so a modded lower-ID co-GM can preempt without flicker.
             var coGmBoard = Guid.NewGuid();
             var moddedCoGm = new PresetSession(local.Select(0));
             var follower = new PresetSession(local.Select(1));
@@ -110,14 +111,43 @@ namespace VerifyDynamicFoV
             moddedCoGm.SetRoom(coGmBoard, 9, true, gmSet, roomSet);
             follower.SetRoom(coGmBoard, 20, false, gmSet, roomSet);
             check(moddedCoGm.IsPublisher && !moddedCoGm.HasRemote, "Modded co-GM publishes when lower-ID co-GM has no mod");
+            bool probedLowerGm = false;
+            bool broadcastOnFrameZero = false;
             moddedCoGm.Tick(0f, (target, data) =>
+            {
+                if (target == 3) probedLowerGm = true;
+                if (target == 0)
+                {
+                    broadcastOnFrameZero = true;
+                    follower.Receive(9, data);
+                }
+                return true;
+            });
+            check(probedLowerGm && !broadcastOnFrameZero && !follower.HasRemote,
+                "Higher-ID co-GM probes lower-ID GM and defers broadcast on frame 0");
+            moddedCoGm.Tick(0.40f, (target, data) =>
             {
                 if (target == 0) follower.Receive(9, data);
                 return true;
             });
-            check(follower.HasRemote && follower.Current.Selected == 0, "Player accepts modded co-GM snapshot despite silent lower-ID co-GM");
+            check(follower.HasRemote && follower.Current.Selected == 0, "Player accepts modded co-GM snapshot after silent lower-ID probe timeout");
 
-            // If lower-ID co-GM (actor 3) actually has the mod and publishes, both actor 9 and actor 20 yield to actor 3.
+            // If lower-ID co-GM (actor 3) actually has the mod and replies during the probe window, actor 9 never broadcasts.
+            var preemptBoard = Guid.NewGuid();
+            var lateCoGm = new PresetSession(local.Select(0));
+            var preemptFollower = new PresetSession(local.Select(1));
+            lateCoGm.SetRoom(preemptBoard, 9, true, gmSet, roomSet);
+            preemptFollower.SetRoom(preemptBoard, 20, false, gmSet, roomSet);
+            bool lateBroadcast = false;
+            lateCoGm.Tick(0f, (target, data) => { if (target == 0) lateBroadcast = true; return true; });
+            byte[] preemptSnap = PresetPacket.Encode(preemptBoard, 1, local.Select(2));
+            lateCoGm.Receive(3, preemptSnap);
+            preemptFollower.Receive(3, preemptSnap);
+            lateCoGm.Tick(0.40f, (target, data) => { if (target == 0) lateBroadcast = true; return true; });
+            check(!lateBroadcast && !lateCoGm.IsPublisher && lateCoGm.Current.Selected == 2,
+                "Lower-ID modded co-GM preempts higher-ID co-GM before any conflicting broadcast");
+
+            // If lower-ID co-GM (actor 3) joins/replies later, both actor 9 and actor 20 yield to actor 3.
             byte[] lowerGmSnap = PresetPacket.Encode(coGmBoard, 1, local.Select(2));
             moddedCoGm.Receive(3, lowerGmSnap);
             follower.Receive(3, lowerGmSnap);

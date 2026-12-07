@@ -20,14 +20,14 @@ namespace TSDynamicFoV.Config
             _config = config;
             var defaults = PresetLibrary.Defaults();
             _selection = config.Bind("Пресеты", "Selected", defaults.Selected,
-                new ConfigDescription("Активный пресет.", new AcceptableValueRange<int>(0, PresetLibrary.Count - 1)));
-            var percent = new ConfigDescription("Проценты.", new AcceptableValueRange<int>(0, 100));
+                new ConfigDescription("Active shadow preset slot index.", new AcceptableValueRange<int>(0, PresetLibrary.Count - 1)));
+            var percent = new ConfigDescription("Percentage (0-100).", new AcceptableValueRange<int>(0, 100));
             for (int i = 0; i < _slots.Length; i++)
             {
                 string section = "Пресет " + (i + 1);
                 var preset = defaults[i];
                 _slots[i] = new Slot {
-                    Name = config.Bind(section, "Name", preset.Name, "Название пресета."),
+                    Name = config.Bind(section, "Name", preset.Name, "Preset display name."),
                     Darkness = config.Bind(section, "Darkness", preset.Darkness, percent),
                     Desaturation = config.Bind(section, "Desaturation", preset.Desaturation, percent),
                     CoolTint = config.Bind(section, "CoolTint", preset.CoolTint, percent)

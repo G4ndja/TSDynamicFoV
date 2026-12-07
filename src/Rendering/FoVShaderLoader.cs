@@ -19,7 +19,7 @@ namespace TSDynamicFoV.Rendering
         public Shader FoVShader { get; private set; }
         public bool BundleLoaded { get; private set; }
         public bool IsSupported { get; private set; }
-        public string StatusMessage { get; private set; } = "Не инициализирован";
+        public string StatusMessage { get; private set; } = "Not initialized";
 
         public bool Load(ManualLogSource logger)
         {
@@ -31,7 +31,7 @@ namespace TSDynamicFoV.Rendering
                 string resourceName = FindBundleResourceName(asm);
                 if (string.IsNullOrEmpty(resourceName))
                 {
-                    StatusMessage = $"Встроенный ресурс '*{BundleResourceSuffix}' не найден в DLL";
+                    StatusMessage = $"Embedded resource '*{BundleResourceSuffix}' not found in DLL";
                     logger?.LogError(StatusMessage);
                     return false;
                 }
@@ -41,7 +41,7 @@ namespace TSDynamicFoV.Rendering
                 {
                     if (stream == null)
                     {
-                        StatusMessage = $"Не удалось открыть поток ресурса '{resourceName}'";
+                        StatusMessage = $"Failed to open resource stream '{resourceName}'";
                         logger?.LogError(StatusMessage);
                         return false;
                     }
@@ -56,7 +56,7 @@ namespace TSDynamicFoV.Rendering
                 _bundle = AssetBundle.LoadFromMemory(bundleBytes);
                 if (_bundle == null)
                 {
-                    StatusMessage = "AssetBundle.LoadFromMemory вернул null";
+                    StatusMessage = "AssetBundle.LoadFromMemory returned null";
                     logger?.LogError(StatusMessage);
                     return false;
                 }
@@ -75,7 +75,7 @@ namespace TSDynamicFoV.Rendering
 
                 if (shader == null)
                 {
-                    StatusMessage = $"Шейдер '{TargetShaderName}' не найден внутри AssetBundle";
+                    StatusMessage = $"Shader '{TargetShaderName}' not found inside AssetBundle";
                     logger?.LogError(StatusMessage);
                     return false;
                 }
@@ -84,7 +84,7 @@ namespace TSDynamicFoV.Rendering
                 IsSupported = shader.isSupported;
                 if (!IsSupported)
                 {
-                    StatusMessage = $"Шейдер '{shader.name}' не поддерживается данным GPU/API";
+                    StatusMessage = $"Shader '{shader.name}' is not supported by this GPU/API";
                     logger?.LogError(StatusMessage);
                     return false;
                 }
@@ -95,7 +95,7 @@ namespace TSDynamicFoV.Rendering
             }
             catch (Exception ex)
             {
-                StatusMessage = $"Ошибка загрузки шейдера: {ex.Message}";
+                StatusMessage = $"Shader load error: {ex.Message}";
                 logger?.LogError($"Failed to load FoV shader bundle: {ex}");
                 return false;
             }

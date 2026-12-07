@@ -12,11 +12,13 @@ namespace TSDynamicFoV.TaleSpire
     internal sealed class MenuEscapeGuard : IDisposable
     {
         private static Func<bool> _suppressEscape;
+        private readonly Func<bool> _localSuppressEscape;
         private readonly Harmony _harmony = new Harmony(Plugin.PluginGuid + ".escape");
         private MethodInfo _escapeHandler;
 
         public MenuEscapeGuard(Func<bool> suppressEscape, ManualLogSource log)
         {
+            _localSuppressEscape = suppressEscape;
             _suppressEscape = suppressEscape;
             try
             {
@@ -37,7 +39,8 @@ namespace TSDynamicFoV.TaleSpire
 
         public void Dispose()
         {
-            _suppressEscape = null;
+            if (ReferenceEquals(_suppressEscape, _localSuppressEscape))
+                _suppressEscape = null;
             if (_escapeHandler != null)
             {
                 try

@@ -13,6 +13,7 @@ namespace TSDynamicFoV.Rendering
     public sealed class ScreenSpaceFoVRenderer : IDisposable
     {
         private static readonly int TempColorId = Shader.PropertyToID("_TSDynamicFoVTempColor");
+        private static readonly int FrameSizeId = Shader.PropertyToID("_FoVFrameSize");
         private static readonly int MaskId = Shader.PropertyToID("_FoVMask");
         private static readonly int MaskPhaseId = Shader.PropertyToID("_FoVMaskPhase");
         private static readonly int MaskSizeId = Shader.PropertyToID("_FoVMaskSize");
@@ -53,6 +54,23 @@ namespace TSDynamicFoV.Rendering
         private bool _directMultiplyMode;
         private Vector2Int _maskSize;
 
+        // Cached uniform state to skip redundant Material.Set* calls each frame.
+        private Vector2Int _lastFrameSize;
+        private RenderTexture _lastDepthCube;
+        private RenderTexture _lastLowCube;
+        private RenderTexture _lastCoarseCube;
+        private float _lastLowSize = -1f;
+        private float _lastCoarseSize = -1f;
+        private float _lastCubeSize = -1f;
+        private int _lastSourceCount = -1;
+        private float _lastEnabledWeight = -1f;
+        private Vector4 _lastShadowStyle = new Vector4(-1f, -1f, -1f, -1f);
+        private int _lastQuality = -1;
+        private readonly Vector4[] _lastPosRange = new Vector4[Core.FoVLogic.MaxSupportedSources];
+        private readonly Vector4[] _lastSourceParams = new Vector4[Core.FoVLogic.MaxSupportedSources];
+        private readonly Vector4[] _lastLivePos = new Vector4[Core.FoVLogic.MaxSupportedSources];
+        private bool _arraysUploaded;
+
         internal static bool SupportsHalfResolution { get; } = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
 
         public bool Initialize(Shader fovShader)
@@ -64,10 +82,17 @@ namespace TSDynamicFoV.Rendering
 
             _pcssEnabled = false;
             _singleCubeEnabled = false;
+            ResetUniformCache();
             _material = new Material(fovShader)
             {
                 hideFlags = HideFlags.HideAndDontSave
             };
+            // Upload compile-time shader constants once instead of every frame.
+            _material.SetFloat(DepthBiasId, FoVSettings.DepthBias);
+            _material.SetFloat(SlopeBiasId, FoVSettings.SlopeBias);
+            _material.SetFloat(EdgeSoftnessId, FoVSettings.EdgeSoftness);
+            _material.SetFloat(PcfRadiusId, FoVSettings.PcfRadius);
+            _material.SetFloat(PcssRadiusId, FoVSettings.PcssSourceRadius);
 
             _cmdBuffer = new CommandBuffer
             {
@@ -138,6 +163,12 @@ namespace TSDynamicFoV.Rendering
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
 
+            if (_lastFrameSize != frameSize)
+            {
+                _material.SetVector(FrameSizeId, new Vector4(frameSize.x, frameSize.y, 1f / frameSize.x, 1f / frameSize.y));
+                _lastFrameSize = frameSize;
+            }
+
             bool singleCube = depthCube.dimension == TextureDimension.Cube;
             if (_singleCubeEnabled != singleCube)
             {
@@ -148,38 +179,94 @@ namespace TSDynamicFoV.Rendering
                 _material.SetTexture(singleCube ? CubeArrayId : CubeId, null);
                 _material.SetTexture(singleCube ? LowCubeArrayId : LowCubeId, null);
                 _material.SetTexture(singleCube ? CoarseCubeArrayId : CoarseCubeId, null);
+                _lastDepthCube = null;
+                _lastLowCube = null;
+                _lastCoarseCube = null;
                 _singleCubeEnabled = singleCube;
             }
-            _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
-            if (usePcss && lowCube != null && lowResolution > 0)
+
+            if (!ReferenceEquals(_lastDepthCube, depthCube))
             {
-                _material.SetTexture(singleCube ? LowCubeId : LowCubeArrayId, lowCube);
-                _material.SetFloat(LowSizeId, lowResolution);
+                _material.SetTexture(singleCube ? CubeId : CubeArrayId, depthCube);
+                _lastDepthCube = depthCube;
             }
-            else
+
+            // Always bind a dimension-matching texture to auxiliary cube/array SRVs so D3D11
+            // never receives a 2D whiteTexture fallback in a TextureCubeArray slot.
+            bool bindLow = usePcss && lowCube != null && lowResolution > 0;
+            RenderTexture effectiveLow = bindLow ? lowCube : depthCube;
+            float effectiveLowSize = bindLow ? lowResolution : 0f;
+            if (!ReferenceEquals(_lastLowCube, effectiveLow))
             {
-                _material.SetFloat(LowSizeId, 0f);
+                _material.SetTexture(singleCube ? LowCubeId : LowCubeArrayId, effectiveLow);
+                _lastLowCube = effectiveLow;
             }
-            if (usePcss && coarseCube != null && coarseResolution > 0)
+            if (_lastLowSize != effectiveLowSize)
             {
-                _material.SetTexture(singleCube ? CoarseCubeId : CoarseCubeArrayId, coarseCube);
-                _material.SetFloat(CoarseSizeId, coarseResolution);
+                _material.SetFloat(LowSizeId, effectiveLowSize);
+                _lastLowSize = effectiveLowSize;
             }
-            else
+
+            bool bindCoarse = usePcss && coarseCube != null && coarseResolution > 0;
+            RenderTexture effectiveCoarse = bindCoarse ? coarseCube : depthCube;
+            float effectiveCoarseSize = bindCoarse ? coarseResolution : 0f;
+            if (!ReferenceEquals(_lastCoarseCube, effectiveCoarse))
             {
-                _material.SetFloat(CoarseSizeId, 0f);
+                _material.SetTexture(singleCube ? CoarseCubeId : CoarseCubeArrayId, effectiveCoarse);
+                _lastCoarseCube = effectiveCoarse;
             }
-            _material.SetInt(SourceCountId, sourceCount);
-            _material.SetVectorArray(SourcePosRangeId, posRange);
-            _material.SetVectorArray(SourceParamsId, sourceParams);
-            _material.SetVectorArray(SourceLivePosId, livePos ?? posRange);
-            _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
-            _material.SetVector(ShadowStyleId, new Vector4(preset.Darkness * 0.01f, preset.Desaturation * 0.01f, preset.CoolTint * 0.01f, 0));
-            _material.SetFloat(DepthBiasId, FoVSettings.DepthBias);
-            _material.SetFloat(SlopeBiasId, FoVSettings.SlopeBias);
-            _material.SetFloat(EdgeSoftnessId, FoVSettings.EdgeSoftness);
-            _material.SetFloat(PcfRadiusId, FoVSettings.PcfRadius);
-            _material.SetFloat(CubeSizeId, depthCube.width);
+            if (_lastCoarseSize != effectiveCoarseSize)
+            {
+                _material.SetFloat(CoarseSizeId, effectiveCoarseSize);
+                _lastCoarseSize = effectiveCoarseSize;
+            }
+
+            bool countChanged = _lastSourceCount != sourceCount;
+            if (countChanged)
+            {
+                _material.SetInt(SourceCountId, sourceCount);
+                _lastSourceCount = sourceCount;
+            }
+
+            Vector4[] effectiveLive = livePos ?? posRange;
+            if (!_arraysUploaded || countChanged || VectorArrayChanged(_lastPosRange, posRange, sourceCount))
+            {
+                _material.SetVectorArray(SourcePosRangeId, posRange);
+                Array.Copy(posRange, _lastPosRange, sourceCount);
+            }
+            if (!_arraysUploaded || countChanged || VectorArrayChanged(_lastSourceParams, sourceParams, sourceCount))
+            {
+                _material.SetVectorArray(SourceParamsId, sourceParams);
+                Array.Copy(sourceParams, _lastSourceParams, sourceCount);
+            }
+            if (!_arraysUploaded || countChanged || VectorArrayChanged(_lastLivePos, effectiveLive, sourceCount))
+            {
+                _material.SetVectorArray(SourceLivePosId, effectiveLive);
+                Array.Copy(effectiveLive, _lastLivePos, sourceCount);
+            }
+            _arraysUploaded = true;
+
+            float clampedWeight = Mathf.Clamp01(effectiveWeight);
+            if (_lastEnabledWeight != clampedWeight)
+            {
+                _material.SetFloat(EnabledWeightId, clampedWeight);
+                _lastEnabledWeight = clampedWeight;
+            }
+
+            var style = new Vector4(preset.Darkness * 0.01f, preset.Desaturation * 0.01f, preset.CoolTint * 0.01f, 0f);
+            if (_lastShadowStyle != style)
+            {
+                _material.SetVector(ShadowStyleId, style);
+                _lastShadowStyle = style;
+            }
+
+            float cubeWidth = depthCube.width;
+            if (_lastCubeSize != cubeWidth)
+            {
+                _material.SetFloat(CubeSizeId, cubeWidth);
+                _lastCubeSize = cubeWidth;
+            }
+
             if (_pcssEnabled != usePcss)
             {
                 if (usePcss)
@@ -188,9 +275,39 @@ namespace TSDynamicFoV.Rendering
                     _material.DisableKeyword("FOV_PCSS");
                 _pcssEnabled = usePcss;
             }
-            if (usePcss)
-                _material.SetFloat(PcssRadiusId, FoVSettings.PcssSourceRadius);
-            _material.SetInt(QualityId, (int)quality);
+
+            int qualityInt = (int)quality;
+            if (_lastQuality != qualityInt)
+            {
+                _material.SetInt(QualityId, qualityInt);
+                _lastQuality = qualityInt;
+            }
+        }
+
+        private void ResetUniformCache()
+        {
+            _lastFrameSize = Vector2Int.zero;
+            _lastDepthCube = null;
+            _lastLowCube = null;
+            _lastCoarseCube = null;
+            _lastLowSize = -1f;
+            _lastCoarseSize = -1f;
+            _lastCubeSize = -1f;
+            _lastSourceCount = -1;
+            _lastEnabledWeight = -1f;
+            _lastShadowStyle = new Vector4(-1f, -1f, -1f, -1f);
+            _lastQuality = -1;
+            _arraysUploaded = false;
+        }
+
+        private static bool VectorArrayChanged(Vector4[] cached, Vector4[] current, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (cached[i] != current[i])
+                    return true;
+            }
+            return false;
         }
 
         private void AttachToCamera(Camera camera, Vector2Int maskSize, bool directMultiply)

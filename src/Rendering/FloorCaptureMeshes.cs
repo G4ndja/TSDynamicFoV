@@ -222,6 +222,13 @@ namespace TSDynamicFoV.Rendering
                 if (proxy != null) UnityEngine.Object.Destroy(proxy);
             Cache.Clear();
             Retired.Clear();
+            // Drop references to unloaded board/pack AssetMeshRenderer objects and re-seed on the next board.
+            TileAxes.Clear();
+            ClassifiedPlaceables.Clear();
+            PendingPlaceables.Clear();
+            PendingSnapshot.Clear();
+            _seededExisting = false;
+            ++Revision;
         }
 
         public static void Shutdown()

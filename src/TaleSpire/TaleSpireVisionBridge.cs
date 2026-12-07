@@ -84,25 +84,54 @@ namespace TSDynamicFoV.TaleSpire
         private struct EyeHeightCacheEntry
         {
             public Vector3 BasePos;
+            public Quaternion Rotation;
             public float Scale;
             public CreatureMorph Morph;
             public float HeightAboveBase;
+            public Vector2 HorizontalOffset;
         }
+
+        private struct CachedCandidateEntry
+        {
+            public CreatureBoardAsset Asset;
+            public string TextId;
+            public bool IsSelected;
+            public bool IsOwned;
+            public bool IsParty;
+            public bool IsHidden;
+            public float NativeRange;
+            public bool HasNativeRange;
+            public bool Limited;
+        }
+
+        private const float CandidateRosterTtlSeconds = 0.15f;
 
         private static readonly Dictionary<NGuid, string> CreatureIds = new Dictionary<NGuid, string>();
         private static readonly Dictionary<NGuid, EyeHeightCacheEntry> EyeHeightCache = new Dictionary<NGuid, EyeHeightCacheEntry>();
+        private static readonly List<CachedCandidateEntry> CachedRoster = new List<CachedCandidateEntry>(32);
         private static readonly System.Reflection.FieldInfo CreatureOwnersField =
             typeof(CreatureManager).GetField("_creatureToOwnersMap",
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+
+        private static float _rosterValidUntil = -1f;
+        private static int _rosterBoardCounter = int.MinValue;
+        private static CreatureGuid _rosterSelected;
+        private static VisionSourceMode _rosterMode;
+        private static bool _rosterGmMode;
+        private static bool _rosterLocalLimited;
 
         public static void ClearCaches()
         {
             CreatureIds.Clear();
             EyeHeightCache.Clear();
+            CachedRoster.Clear();
+            _rosterValidUntil = -1f;
+            _rosterBoardCounter = int.MinValue;
         }
 
         public static void CollectVisionCandidates(
-            VisionSourceMode mode, bool isGmMode, float eyeHeightOffset, bool includeNames, List<VisionCandidate> buffer)
+            VisionSourceMode mode, bool isGmMode, float eyeHeightOffset, bool includeNames, List<VisionCandidate> buffer,
+            int boardSyncCounter = 0)
         {
             buffer.Clear();
             if (!CreaturePresenter.HasInstance || !LocalClient.HasInstance)
@@ -114,28 +143,133 @@ namespace TSDynamicFoV.TaleSpire
                 PlayerGuid player = LocalPlayer.Id;
                 VisionLimitManager.TryGetInstance(out var visionLimit);
                 bool localLimited = visionLimit != null && visionLimit.GetPlayerVisionLimitState(player);
-                var owners = isGmMode && visionLimit != null && !localLimited
-                    ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
-                    : null;
 
                 if (mode == VisionSourceMode.SelectedOnly || (mode == VisionSourceMode.Auto && isGmMode))
                 {
+                    var owners = isGmMode && visionLimit != null && !localLimited
+                        ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
+                        : null;
                     if (selected.Value != NGuid.Empty && CreaturePresenter.TryGetAsset(selected, out var asset))
                         AddCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
                             owners, eyeHeightOffset, includeNames, buffer);
                     return;
                 }
 
-                foreach (var asset in CreaturePresenter.GetTempReadOnlyViewOfAllCreatureAssets())
+                float now = Time.unscaledTime;
+                bool cacheValid = !includeNames &&
+                    now < _rosterValidUntil &&
+                    _rosterBoardCounter == boardSyncCounter &&
+                    _rosterSelected == selected &&
+                    _rosterMode == mode &&
+                    _rosterGmMode == isGmMode &&
+                    _rosterLocalLimited == localLimited;
+
+                if (cacheValid)
                 {
-                    AddCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
-                        owners, eyeHeightOffset, includeNames, buffer);
+                    for (int i = 0; i < CachedRoster.Count; i++)
+                    {
+                        if (CachedRoster[i].Asset == null)
+                        {
+                            cacheValid = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (!cacheValid)
+                {
+                    CachedRoster.Clear();
+                    var owners = isGmMode && visionLimit != null && !localLimited
+                        ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
+                        : null;
+                    foreach (var asset in CreaturePresenter.GetTempReadOnlyViewOfAllCreatureAssets())
+                    {
+                        TryCacheCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited, owners);
+                    }
+                    _rosterValidUntil = now + CandidateRosterTtlSeconds;
+                    _rosterBoardCounter = boardSyncCounter;
+                    _rosterSelected = selected;
+                    _rosterMode = mode;
+                    _rosterGmMode = isGmMode;
+                    _rosterLocalLimited = localLimited;
+                }
+
+                for (int i = 0; i < CachedRoster.Count; i++)
+                {
+                    CachedCandidateEntry entry = CachedRoster[i];
+                    if (entry.Asset == null)
+                        continue;
+
+                    Vector3 eye = ComputeEyeWorldPosition(entry.Asset, eyeHeightOffset);
+                    string displayName = null;
+                    if (includeNames)
+                    {
+                        displayName = entry.Asset.Name;
+                        displayName = string.IsNullOrWhiteSpace(displayName) ? "Creature" : displayName.Trim();
+                    }
+
+                    buffer.Add(new VisionCandidate(entry.TextId, displayName, eye.x, eye.y, eye.z,
+                        entry.IsSelected, entry.IsOwned, entry.IsParty, entry.IsHidden,
+                        entry.NativeRange, entry.HasNativeRange, entry.Limited));
                 }
             }
             catch
             {
                 // Board data may be unavailable while a board is loading or unloading.
             }
+        }
+
+        private static void TryCacheCandidate(
+            CreatureBoardAsset asset, CreatureGuid selected, PlayerGuid player, VisionSourceMode mode,
+            bool isGmMode, VisionLimitManager visionLimit, bool localLimited,
+            Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners)
+        {
+            if (asset == null || asset.CreatureId.Value == NGuid.Empty)
+                return;
+
+            CreatureGuid id = asset.CreatureId;
+            bool isSelected = id == selected;
+            bool isOwned = (mode == VisionSourceMode.OwnedCreatures || (mode == VisionSourceMode.Auto && !isGmMode)) &&
+                (LocalClient.HasControlOfCreature(id) || (player.Value != NGuid.Empty &&
+                    (CreatureManager.PlayerCanControlCreature(player, id) || CreatureManager.DoesPlayerOwnCreature(player, id))));
+            bool isParty = mode == VisionSourceMode.ActiveParty && CreatureManager.CreatureIsInActiveParty(id);
+            if (!isSelected && !isOwned && !isParty)
+                return;
+
+            bool limited = localLimited || (isGmMode && visionLimit != null && AnyOwnerLimited(id, owners, visionLimit));
+            bool isHidden = false;
+            bool hasNativeRange = false;
+            float nativeRange = 0f;
+            if (CreatureManager.HasInstance && CreatureManager.TryGetCreatureData(id, out CreatureDataV4 data))
+            {
+                isHidden = data.StateFlags.ExplicitlyHidden;
+                if (limited)
+                {
+                    nativeRange = data.GetRangeForActiveMorph().ToFloat();
+                    hasNativeRange = nativeRange >= 0f && !float.IsInfinity(nativeRange);
+                }
+            }
+
+            if (!CreatureIds.TryGetValue(id.Value, out string textId))
+            {
+                if (CreatureIds.Count >= 1024)
+                    CreatureIds.Clear();
+                textId = id.Value.ToString();
+                CreatureIds.Add(id.Value, textId);
+            }
+
+            CachedRoster.Add(new CachedCandidateEntry
+            {
+                Asset = asset,
+                TextId = textId,
+                IsSelected = isSelected,
+                IsOwned = isOwned,
+                IsParty = isParty,
+                IsHidden = isHidden,
+                NativeRange = nativeRange,
+                HasNativeRange = hasNativeRange,
+                Limited = limited
+            });
         }
 
         private static void AddCandidate(
@@ -181,7 +315,7 @@ namespace TSDynamicFoV.TaleSpire
 
             string displayName = includeNames ? asset.Name : null;
             if (includeNames)
-                displayName = string.IsNullOrWhiteSpace(displayName) ? "Существо" : displayName.Trim();
+                displayName = string.IsNullOrWhiteSpace(displayName) ? "Creature" : displayName.Trim();
 
             buffer.Add(new VisionCandidate(textId, displayName, eye.x, eye.y, eye.z, isSelected, isOwned,
                 isParty, isHidden, nativeRange, hasNativeRange, limited));
@@ -249,44 +383,46 @@ namespace TSDynamicFoV.TaleSpire
             if (hookHead != null)
             {
                 NGuid guid = asset.CreatureId.Value;
+                Quaternion rotation = asset.transform.rotation;
+                float maxHorizontalOffset = Mathf.Max(0f, (scale - 1f) * 0.35f);
                 float heightAboveBase;
-                // Freeze head-bone height while the miniature's base, scale, and morph are stationary so
-                // idle breathing/bobbing animations never trigger 60 Hz full-board cubemap re-captures.
+                Vector2 horizontalOffset;
+
+                // Freeze head-bone height & horizontal head offset while the miniature's base,
+                // scale, morph, and rotation (for 2x2+ creatures) are stationary so idle breathing
+                // animations never trigger 60 Hz cubemap re-captures and 2x2+ heads never snap back.
                 if (EyeHeightCache.TryGetValue(guid, out EyeHeightCacheEntry cached) &&
                     ReferenceEquals(cached.Morph, activeMorph) &&
                     Mathf.Abs(cached.Scale - scale) <= 0.001f &&
-                    (cached.BasePos - basePos).sqrMagnitude <= 0.0004f)
+                    (cached.BasePos - basePos).sqrMagnitude <= 0.0004f &&
+                    (maxHorizontalOffset <= 0f || Quaternion.Angle(cached.Rotation, rotation) <= 1f))
                 {
                     heightAboveBase = cached.HeightAboveBase;
+                    horizontalOffset = cached.HorizontalOffset;
                 }
                 else
                 {
                     if (EyeHeightCache.Count >= 1024)
                         EyeHeightCache.Clear();
-                    heightAboveBase = Mathf.Max(0.2f, hookHead.position.y - basePos.y);
+                    Vector3 headPos = hookHead.position;
+                    heightAboveBase = Mathf.Max(0.2f, headPos.y - basePos.y);
+                    horizontalOffset = maxHorizontalOffset > 0f
+                        ? Vector2.ClampMagnitude(new Vector2(headPos.x - basePos.x, headPos.z - basePos.z), maxHorizontalOffset)
+                        : Vector2.zero;
+
                     EyeHeightCache[guid] = new EyeHeightCacheEntry
                     {
                         BasePos = basePos,
+                        Rotation = rotation,
                         Scale = scale,
                         Morph = activeMorph,
-                        HeightAboveBase = heightAboveBase
+                        HeightAboveBase = heightAboveBase,
+                        HorizontalOffset = horizontalOffset
                     };
                 }
 
                 float y = basePos.y + heightAboveBase + eyeHeightOffset;
-                // Keep 1x1 minis centered on their base so idle animations cannot poke the eye
-                // inside an adjacent wall, while letting 2x2+ creatures follow their head offset
-                // within their safe base footprint (only updated when actually moving).
-                float maxHorizontalOffset = Mathf.Max(0f, (scale - 1f) * 0.35f);
-                if (maxHorizontalOffset > 0f && (cached.BasePos - basePos).sqrMagnitude > 0.0004f)
-                {
-                    Vector3 headPos = hookHead.position;
-                    Vector2 horizontal = new Vector2(headPos.x - basePos.x, headPos.z - basePos.z);
-                    horizontal = Vector2.ClampMagnitude(horizontal, maxHorizontalOffset);
-                    return new Vector3(basePos.x + horizontal.x, y, basePos.z + horizontal.y);
-                }
-
-                return new Vector3(basePos.x, y, basePos.z);
+                return new Vector3(basePos.x + horizontalOffset.x, y, basePos.z + horizontalOffset.y);
             }
 
             return basePos + Vector3.up * (1.25f * scale + eyeHeightOffset);

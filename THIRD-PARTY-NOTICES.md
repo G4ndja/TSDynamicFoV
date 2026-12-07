@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project incorporates or adapts concepts and conventions from the following open-source project under the MIT License:
+This project incorporates or adapts concepts, algorithms, and conventions from the following open-source projects and published techniques:
 
 ---
 
@@ -33,3 +33,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## Percentage-Closer Soft Shadows (PCSS)
+
+- **Author / Reference**: Randima Fernando (NVIDIA Corporation), *"Percentage-Closer Soft Shadows"*, SIGGRAPH 2005 Sketches.
+- **Scope in this project**: `unity_shader_builder/Assets/Shaders/FoVPcss.cginc` implements a custom dual-scale contact-hardening soft shadow filter inspired by the published PCSS algorithm.

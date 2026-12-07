@@ -80,6 +80,7 @@ public static class VerifyPcssRendering
             }
 
             CheckCoarseAccelerationAndBenchmark(effect.shader);
+            CheckPass8AndSeamAndDistantBlockerAndCubeArrayCmd(effect.shader);
             CheckNativeShadowPipeline(effect.shader);
 
             void CheckMotionAndPenumbra(bool halfResolution)
@@ -487,6 +488,7 @@ public static class VerifyPcssRendering
 
     private static Color32[] Render(Camera camera, Material effect, Texture2D pixels)
     {
+        effect.SetVector("_FoVFrameSize", new Vector4(Width, Height, 1f / Width, 1f / Height));
         effect.SetMatrix("_FoVInvProj", camera.projectionMatrix.inverse);
         effect.SetMatrix("_FoVCamToWorld", camera.cameraToWorldMatrix);
         effect.SetMatrix("_FoVViewProj", camera.projectionMatrix * camera.worldToCameraMatrix);
@@ -669,6 +671,7 @@ public static class VerifyPcssRendering
             cmd.ReleaseTemporaryRT(tempColor);
             cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
 
+            mat.SetVector("_FoVFrameSize", new Vector4(bw, bh, 1f / bw, 1f / bh));
             mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
             mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
             mat.SetMatrix("_FoVViewProj", cam.projectionMatrix * cam.worldToCameraMatrix);
@@ -730,6 +733,7 @@ public static class VerifyPcssRendering
                 cmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
                 cmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 0);
                 cmd.ReleaseTemporaryRT(tempColor);
+                mat.SetVector("_FoVFrameSize", new Vector4(2560, 1440, 1f / 2560f, 1f / 1440f));
                 mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
                 mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
                 mat.SetMatrix("_FoVViewProj", cam.projectionMatrix * cam.worldToCameraMatrix);
@@ -994,7 +998,8 @@ public static class VerifyPcssRendering
             fovLight2.AddCommandBuffer(LightEvent.AfterShadowMap, light2Cmd);
 
             int tempColor = Shader.PropertyToID("_NativeTestTempColor");
-            compositeCmd.GetTemporaryRT(tempColor, nw, nh, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+            RenderTextureFormat tempFmt = cam.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.ARGB32;
+            compositeCmd.GetTemporaryRT(tempColor, nw, nh, 0, FilterMode.Bilinear, tempFmt);
             compositeCmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
             compositeCmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 7);
             compositeCmd.ReleaseTemporaryRT(tempColor);
@@ -1027,7 +1032,49 @@ public static class VerifyPcssRendering
             if (revealedC.r < openC.r - 5)
                 throw new InvalidOperationException($"Native multi-source union failed: open={openC.r}, revealed={revealedC.r}");
 
-            Debug.Log($"PCSS Native LightEvent.AfterShadowMap GPU check passed: open={openC.r}, shadowed={blockedC.r}, 2-source union={revealedC.r}.");
+            // Verify Pass 10 direct multiply matches Pass 7 when Desaturation == 0.
+            mat.SetVector("_FoVShadowStyle", new Vector4(0.90f, 0.0f, 0.20f, 0f));
+            fovLight2.enabled = false;
+            cam.Render();
+            RenderTexture.active = rt;
+            readTex.ReadPixels(new Rect(0, 0, nw, nh), 0, 0, false);
+            Color32[] pass7Ref = readTex.GetPixels32();
+
+            compositeCmd.Clear();
+            compositeCmd.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, mat, 10);
+            cam.Render();
+            readTex.ReadPixels(new Rect(0, 0, nw, nh), 0, 0, false);
+            Color32[] pass10Mul = readTex.GetPixels32();
+            RenderTexture.active = prev;
+
+            int nativeMulDiff = 0;
+            int maxDiffIdx = 0;
+            int diffCount = 0;
+            for (int i = 0; i < pass7Ref.Length; i++)
+            {
+                int dr = Math.Abs(pass7Ref[i].r - pass10Mul[i].r);
+                int dg = Math.Abs(pass7Ref[i].g - pass10Mul[i].g);
+                int db = Math.Abs(pass7Ref[i].b - pass10Mul[i].b);
+                int d = Math.Max(dr, Math.Max(dg, db));
+                if (d > 2) diffCount++;
+                if (d > nativeMulDiff)
+                {
+                    nativeMulDiff = d;
+                    maxDiffIdx = i;
+                }
+            }
+            if (nativeMulDiff > 2)
+            {
+                int mx = maxDiffIdx % nw, my = maxDiffIdx / nw;
+                Color32 a = pass7Ref[maxDiffIdx], b = pass10Mul[maxDiffIdx];
+                Color32 aFlip = pass7Ref[(nh - 1 - my) * nw + mx];
+                Color32 bFlip = pass10Mul[(nh - 1 - my) * nw + mx];
+                throw new InvalidOperationException(
+                    $"Native Pass 10 differed from Pass 7 by {nativeMulDiff}/255 ({diffCount} px) at ({mx},{my}): " +
+                    $"p7=({a.r},{a.g},{a.b}) p10=({b.r},{b.g},{b.b}) | flipped ({mx},{nh-1-my}): p7=({aFlip.r},{aFlip.g},{aFlip.b}) p10=({bFlip.r},{bFlip.g},{bFlip.b})");
+            }
+
+            Debug.Log($"PCSS Native LightEvent.AfterShadowMap GPU check passed: open={openC.r}, shadowed={blockedC.r}, 2-source union={revealedC.r}, Pass10 maxDiff={nativeMulDiff}/255.");
         }
         finally
         {
@@ -1050,6 +1097,229 @@ public static class VerifyPcssRendering
             Object.DestroyImmediate(sync1x1);
             maskRt.Release();
             Object.DestroyImmediate(maskRt);
+            rt.Release();
+            Object.DestroyImmediate(rt);
+        }
+    }
+
+    private static void CheckPass8AndSeamAndDistantBlockerAndCubeArrayCmd(Shader shader)
+    {
+        // 1. Verify C5 (fragLowCube preserves a 1-texel thin foreground pillar at t=22 tiles in outer 4x4 ring at 1024)
+        //    AND GPU5 (CommandBuffer direct-to-CubeArray rendering for Pass 9 & Pass 5 on D3D11).
+        const int fineRes = 1024, lowRes = 256, coarseRes = 64;
+        var mat = new Material(shader);
+        var fineCube = new Cubemap(fineRes, TextureFormat.RFloat, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        var lowArrayDesc = new RenderTextureDescriptor(lowRes, lowRes, RenderTextureFormat.RFloat, 0)
+        {
+            dimension = TextureDimension.CubeArray,
+            volumeDepth = 12,
+            msaaSamples = 1,
+            sRGB = false,
+            useMipMap = false,
+            autoGenerateMips = false
+        };
+        var lowArray = new RenderTexture(lowArrayDesc) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        lowArray.Create();
+        var coarseArrayDesc = new RenderTextureDescriptor(coarseRes, coarseRes, RenderTextureFormat.ARGBHalf, 0)
+        {
+            dimension = TextureDimension.CubeArray,
+            volumeDepth = 12,
+            msaaSamples = 1,
+            sRGB = false,
+            useMipMap = false,
+            autoGenerateMips = false
+        };
+        var coarseArray = new RenderTexture(coarseArrayDesc) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+        coarseArray.Create();
+        var quad = new Mesh
+        {
+            vertices = new[] { new Vector3(0, 0, 0), new Vector3(0, 1, 0), new Vector3(1, 1, 0), new Vector3(1, 0, 0) },
+            uv = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) },
+            triangles = new[] { 0, 1, 2, 0, 2, 3 }
+        };
+        var auxCmd = new CommandBuffer { name = "VerifyCubeArrayDirect" };
+        var rt = new RenderTexture(512, 256, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var readTex = new Texture2D(512, 256, TextureFormat.RGBA32, false, true);
+        var readLow = new Texture2D(lowRes, lowRes, TextureFormat.RFloat, false, true);
+        var lowFace2d = new RenderTexture(lowRes, lowRes, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+        lowFace2d.Create();
+        var camObj = new GameObject("SeamPass8Cam");
+        var cam = camObj.AddComponent<Camera>();
+        var floorObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        var cmd = new CommandBuffer();
+        try
+        {
+            // Fill fineCube: +Z has sky (10801) except a single outer-ring fine texel at (512, 512) -> lowCell (128,128)
+            // outer ring (0,0) with distant thin pillar depth t=22 (d^2 = 484) AND a floor + wall straddling the +Z/+X seam.
+            var clear = new Color[fineRes * fineRes];
+            for (int i = 0; i < clear.Length; i++) clear[i].r = 10801f;
+            for (int f = 0; f < 6; f++) fineCube.SetPixels(clear, (CubemapFace)f, 0);
+
+            var posZ = (Color[])clear.Clone();
+            var posX = (Color[])clear.Clone();
+            // Thin distant pillar at outer corner (512, 512) of 4x4 block [512..515, 512..515] (lowCell 128,128).
+            posZ[512 * fineRes + 512].r = 484f;
+            // Wall right across the +Z / +X seam at distance 6 tiles on bottom half of +Z right edge & +X left edge.
+            for (int y = fineRes / 2; y < fineRes; y++)
+            {
+                for (int x = fineRes - 40; x < fineRes; x++)
+                    posZ[y * fineRes + x].r = 36f;
+                for (int x = 0; x < 40; x++)
+                    posX[y * fineRes + x].r = 36f;
+            }
+            fineCube.SetPixels(posZ, CubemapFace.PositiveZ, 0);
+            fineCube.SetPixels(posX, CubemapFace.PositiveX, 0);
+            fineCube.Apply(false);
+
+            // Render Pass 9 & Pass 5 directly into slot 1 (slices 6..11) of CubeArray via CommandBuffer!
+            mat.SetTexture("_FoVScratchCube", fineCube);
+            mat.SetFloat("_FoVCubeSize", fineRes);
+            mat.SetFloat("_FoVLowSize", lowRes);
+            mat.SetFloat("_FoVCoarseSize", coarseRes);
+            var ortho = Matrix4x4.Ortho(0f, 1f, 0f, 1f, -1f, 1f);
+            auxCmd.SetViewProjectionMatrices(Matrix4x4.identity, ortho);
+            for (int face = 0; face < 6; face++)
+            {
+                var block = new MaterialPropertyBlock();
+                Vector3 fn = FaceNormals[face];
+                block.SetVector("_FoVCoarseFaceNormal", new Vector4(fn.x, fn.y, fn.z, 10800.5f));
+                block.SetVector("_FoVCoarseFaceU", FaceUs[face]);
+                block.SetVector("_FoVCoarseFaceV", FaceVs[face]);
+                auxCmd.SetRenderTarget(lowArray, 0, CubemapFace.Unknown, 6 + face);
+                auxCmd.DrawMesh(quad, Matrix4x4.identity, mat, 0, 9, block);
+                auxCmd.SetRenderTarget(coarseArray, 0, CubemapFace.Unknown, 6 + face);
+                auxCmd.DrawMesh(quad, Matrix4x4.identity, mat, 0, 5, block);
+            }
+            Graphics.ExecuteCommandBuffer(auxCmd);
+
+            // Read back slice 6+4 (slot 1, +Z) of lowArray and confirm thin distant pillar (484) survived fragLowCube!
+            Graphics.CopyTexture(lowArray, 6 + 4, 0, lowFace2d, 0, 0);
+            var prev = RenderTexture.active;
+            RenderTexture.active = lowFace2d;
+            readLow.ReadPixels(new Rect(0, 0, lowRes, lowRes), 0, 0, false);
+            RenderTexture.active = prev;
+            float pillarSample = readLow.GetPixel(128, 128).r;
+            if (pillarSample > 550f || pillarSample < 400f)
+                throw new InvalidOperationException($"C5/GPU5 failed: expected distant thin pillar (~484) in lowArray slot 1 +Z (128,128), got {pillarSample}");
+
+            // 2. Verify C1 (Pass 8 direct multiply with _FoVFrameSize matches Pass 0 pixel-for-pixel)
+            //    AND GPU3 (coarse early-outs across +Z/+X seam match unaccelerated PCSS).
+            floorObj.layer = 30;
+            floorObj.transform.SetPositionAndRotation(new Vector3(12f, -0.5f, 12f), Quaternion.Euler(14f, -35f, 0f));
+            floorObj.transform.localScale = new Vector3(26f, 1f, 26f);
+
+            cam.enabled = false;
+            cam.renderingPath = RenderingPath.Forward;
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.targetTexture = rt;
+            cam.cullingMask = 1 << 30;
+            cam.fieldOfView = 45f;
+            cam.transform.SetPositionAndRotation(new Vector3(12f, 12f, 12f), Quaternion.Euler(82f, 45f, 0f));
+
+            mat.EnableKeyword("FOV_PCSS");
+            mat.DisableKeyword("FOV_SINGLE_CUBE");
+            mat.SetInt("_FoVSourceCount", 1);
+            var fineArrayDesc = new RenderTextureDescriptor(fineRes, fineRes, RenderTextureFormat.RFloat, 0)
+            {
+                dimension = TextureDimension.CubeArray,
+                volumeDepth = 12,
+                msaaSamples = 1,
+                sRGB = false,
+                useMipMap = false,
+                autoGenerateMips = false
+            };
+            var fineArray = new RenderTexture(fineArrayDesc) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            fineArray.Create();
+            try
+            {
+                for (int face = 0; face < 6; face++)
+                    Graphics.CopyTexture(fineCube, face, 0, fineArray, 6 + face, 0);
+
+                mat.SetTexture("_FoVCubeArray", fineArray);
+                mat.SetTexture("_FoVLowCubeArray", lowArray);
+                mat.SetTexture("_FoVCoarseCubeArray", coarseArray);
+                mat.SetFloat("_FoVCubeSize", fineRes);
+                mat.SetFloat("_FoVLowSize", lowRes);
+                mat.SetFloat("_FoVPcssSourceRadius", 0.50f);
+                mat.SetFloat("_FoVDepthBias", 0.02f);
+                mat.SetFloat("_FoVSlopeBias", 0.015f);
+                mat.SetFloat("_FoVEnabledWeight", 1f);
+                mat.SetVector("_FoVShadowStyle", new Vector4(0.85f, 0.0f, 0.20f, 0f));
+                mat.SetVector("_FoVFrameSize", new Vector4(512, 256, 1f / 512f, 1f / 256f));
+                mat.SetVectorArray("_FoVSourcePosRange", new[] { new Vector4(0f, 1.35f, 0f, 60f) });
+                mat.SetVectorArray("_FoVSourceParams", new[] { new Vector4(1f, 2.5f, 0.65f, 1f) }); // slot 1!
+                mat.SetVectorArray("_FoVSourceLivePos", new[] { new Vector4(0f, 1.35f, 0f, 1f) });
+                mat.SetMatrix("_FoVInvProj", cam.projectionMatrix.inverse);
+                mat.SetMatrix("_FoVCamToWorld", cam.cameraToWorldMatrix);
+                mat.SetMatrix("_FoVViewProj", cam.projectionMatrix * cam.worldToCameraMatrix);
+
+                int tempColor = Shader.PropertyToID("_SeamTempColor");
+                cmd.GetTemporaryRT(tempColor, 512, 256, 0, FilterMode.Bilinear, RenderTextureFormat.ARGB32);
+                cmd.Blit(BuiltinRenderTextureType.CameraTarget, tempColor);
+                cmd.Blit(tempColor, BuiltinRenderTextureType.CameraTarget, mat, 0);
+                cmd.ReleaseTemporaryRT(tempColor);
+                cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+
+                mat.SetFloat("_FoVCoarseSize", 0f);
+                cam.Render();
+                RenderTexture.active = rt;
+                readTex.ReadPixels(new Rect(0, 0, 512, 256), 0, 0, false);
+                Color32[] seamRef = readTex.GetPixels32();
+
+                mat.SetFloat("_FoVCoarseSize", coarseRes);
+                cam.Render();
+                readTex.ReadPixels(new Rect(0, 0, 512, 256), 0, 0, false);
+                Color32[] seamCoarse = readTex.GetPixels32();
+
+                // Now render the exact same scene via Pass 8 Direct Multiply (whiteTexture _MainTex = 4x4!).
+                cmd.Clear();
+                cmd.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, mat, 8);
+                cam.Render();
+                readTex.ReadPixels(new Rect(0, 0, 512, 256), 0, 0, false);
+                Color32[] pass8Pixels = readTex.GetPixels32();
+                RenderTexture.active = prev;
+
+                int seamDiff = 0, pass8Diff = 0;
+                for (int i = 0; i < seamRef.Length; i++)
+                {
+                    seamDiff = Math.Max(seamDiff, Math.Abs(seamRef[i].r - seamCoarse[i].r));
+                    seamDiff = Math.Max(seamDiff, Math.Abs(seamRef[i].g - seamCoarse[i].g));
+                    seamDiff = Math.Max(seamDiff, Math.Abs(seamRef[i].b - seamCoarse[i].b));
+                    pass8Diff = Math.Max(pass8Diff, Math.Abs(seamCoarse[i].r - pass8Pixels[i].r));
+                    pass8Diff = Math.Max(pass8Diff, Math.Abs(seamCoarse[i].g - pass8Pixels[i].g));
+                    pass8Diff = Math.Max(pass8Diff, Math.Abs(seamCoarse[i].b - pass8Pixels[i].b));
+                }
+                if (seamDiff > 1)
+                    throw new InvalidOperationException($"GPU3 seam coarse check differed from reference by {seamDiff}/255");
+                if (pass8Diff > 2)
+                    throw new InvalidOperationException($"C1 Pass 8 direct multiply differed from Pass 0 by {pass8Diff}/255");
+
+                Debug.Log($"PCSS C1/C5/GPU3/GPU5 checks passed: distantPillar={pillarSample:F1}, seamMaxDiff={seamDiff}/255, Pass8MaxDiff={pass8Diff}/255.");
+            }
+            finally
+            {
+                fineArray.Release();
+                Object.DestroyImmediate(fineArray);
+            }
+        }
+        finally
+        {
+            cam.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, cmd);
+            cmd.Dispose();
+            auxCmd.Dispose();
+            Object.DestroyImmediate(quad);
+            Object.DestroyImmediate(camObj);
+            Object.DestroyImmediate(floorObj);
+            Object.DestroyImmediate(mat);
+            Object.DestroyImmediate(fineCube);
+            lowArray.Release();
+            Object.DestroyImmediate(lowArray);
+            coarseArray.Release();
+            Object.DestroyImmediate(coarseArray);
+            lowFace2d.Release();
+            Object.DestroyImmediate(lowFace2d);
+            Object.DestroyImmediate(readLow);
+            Object.DestroyImmediate(readTex);
             rt.Release();
             Object.DestroyImmediate(rt);
         }

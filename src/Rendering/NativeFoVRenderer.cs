@@ -19,6 +19,7 @@ namespace TSDynamicFoV.Rendering
         private const int MaxSlots = FoVLogic.MaxSupportedSources;
         private const int NativeAccumulatePass = 6;
         private const int NativeCompositePass = 7;
+        private const int NativeMultiplyPass = 10;
 
         private static readonly int TempColorId = Shader.PropertyToID("_TSDynamicFoVNativeTempColor");
         private static readonly int NativeMaskId = Shader.PropertyToID("_FoVNativeMask");
@@ -33,6 +34,7 @@ namespace TSDynamicFoV.Rendering
 
         private sealed class NativeSlot
         {
+            public string CreatureId;
             public GameObject Host;
             public Light Light;
             public CommandBuffer Command;
@@ -43,6 +45,8 @@ namespace TSDynamicFoV.Rendering
         }
 
         private readonly NativeSlot[] _slots = new NativeSlot[MaxSlots];
+        private readonly bool[] _slotUsed = new bool[MaxSlots];
+        private readonly int[] _sourceToSlot = new int[MaxSlots];
         private readonly List<ResolvedVisionSource> _retainedSources = new List<ResolvedVisionSource>(MaxSlots);
         private Material _material;
         private CommandBuffer _beforeLightingCmd;
@@ -52,9 +56,13 @@ namespace TSDynamicFoV.Rendering
         private Camera _attachedCamera;
         private bool _cameraAttached;
         private bool _lastCameraHdr;
+        private bool _directMultiplyMode;
         private bool _subscribedPreRender;
         private Light _torchTemplate;
         private bool _templateLoaded;
+        private RenderTexture _lastBoundMask;
+        private float _lastEnabledWeight = -1f;
+        private Vector4 _lastShadowStyle = new Vector4(-1f, -1f, -1f, -1f);
 
         public int ActiveCount { get; private set; }
         public int ShadowedCount { get; private set; }
@@ -130,9 +138,15 @@ namespace TSDynamicFoV.Rendering
             int count = Math.Min(sources.Count, MaxSlots);
 
             ActiveCount = count;
+            for (int s = 0; s < MaxSlots; s++)
+                _slotUsed[s] = false;
+
+            // Match existing slots by CreatureId first so sources crossing shadowDistance
+            // do not shift slot indices and force LightEvent CommandBuffer rebuilds.
             int shadowed = 0;
             for (int i = 0; i < count; i++)
             {
+                _sourceToSlot[i] = -1;
                 ResolvedVisionSource src = sources[i];
                 var eyePos = new Vector3(src.EyeX, src.EyeY, src.EyeZ);
                 float effectiveRange = Mathf.Clamp(src.EffectiveRangeTiles, 1f, 60f);
@@ -143,37 +157,100 @@ namespace TSDynamicFoV.Rendering
                 if (shadowDistance > 0.01f && distToSphere >= shadowDistance)
                     continue;
 
-                NativeSlot slot = EnsureSlot(shadowed);
+                int matched = -1;
+                for (int s = 0; s < MaxSlots; s++)
+                {
+                    if (!_slotUsed[s] && _slots[s] != null &&
+                        string.Equals(_slots[s].CreatureId, src.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = s;
+                        break;
+                    }
+                }
+                if (matched >= 0)
+                {
+                    _slotUsed[matched] = true;
+                    _sourceToSlot[i] = matched;
+                }
+                else
+                {
+                    // Mark as needing a free slot in the second pass (-2).
+                    _sourceToSlot[i] = -2;
+                }
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                int slotIdx = _sourceToSlot[i];
+                if (slotIdx == -1)
+                    continue;
+
+                if (slotIdx == -2)
+                {
+                    for (int s = 0; s < MaxSlots; s++)
+                    {
+                        if (!_slotUsed[s])
+                        {
+                            slotIdx = s;
+                            _slotUsed[s] = true;
+                            break;
+                        }
+                    }
+                }
+                if (slotIdx < 0)
+                    continue;
+
+                ResolvedVisionSource src = sources[i];
+                var eyePos = new Vector3(src.EyeX, src.EyeY, src.EyeZ);
+                float effectiveRange = Mathf.Clamp(src.EffectiveRangeTiles, 1f, 60f);
+                float farPlane = Mathf.Clamp(effectiveRange + 1f, 4f, 60f);
+                NativeSlot slot = EnsureSlot(slotIdx);
+                slot.CreatureId = src.Id;
                 ConfigureSlot(slot, eyePos, effectiveRange, farPlane, rangeFade, selfReveal, softShadows);
                 shadowed++;
             }
 
-            for (int i = shadowed; i < MaxSlots; i++)
+            for (int s = 0; s < MaxSlots; s++)
             {
-                if (_slots[i]?.Light != null && _slots[i].Light.enabled)
-                    _slots[i].Light.enabled = false;
+                if (!_slotUsed[s] && _slots[s]?.Light != null && _slots[s].Light.enabled)
+                    _slots[s].Light.enabled = false;
             }
 
             ShadowedCount = shadowed;
-            if (shadowed == 0)
-            {
-                DetachFromCamera();
-                return;
-            }
-
+            // Even when shadowed == 0 (all active sources are beyond shadowDistance), keep
+            // _beforeLightingCmd (clears _maskTexture to black / vis=0) and _compositeCmd attached
+            // so panning away from miniatures never exposes the board unshadowed.
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
 
-            if (!_cameraAttached || _attachedCamera != camera || camera.allowHDR != _lastCameraHdr || maskRecreated)
-                AttachToCamera(camera);
+            bool canDirectMultiply = preset.Desaturation == 0 || preset.Darkness >= 100;
+            if (!_cameraAttached || _attachedCamera != camera || camera.allowHDR != _lastCameraHdr ||
+                maskRecreated || _directMultiplyMode != canDirectMultiply)
+            {
+                AttachToCamera(camera, canDirectMultiply);
+            }
 
-            _material.SetTexture(NativeMaskId, _maskTexture);
-            _material.SetFloat(EnabledWeightId, Mathf.Clamp01(effectiveWeight));
-            _material.SetVector(ShadowStyleId, new Vector4(
+            if (!ReferenceEquals(_lastBoundMask, _maskTexture))
+            {
+                _material.SetTexture(NativeMaskId, _maskTexture);
+                _lastBoundMask = _maskTexture;
+            }
+            float clampedWeight = Mathf.Clamp01(effectiveWeight);
+            if (_lastEnabledWeight != clampedWeight)
+            {
+                _material.SetFloat(EnabledWeightId, clampedWeight);
+                _lastEnabledWeight = clampedWeight;
+            }
+            var style = new Vector4(
                 preset.Darkness * 0.01f,
                 preset.Desaturation * 0.01f,
                 preset.CoolTint * 0.01f,
-                0f));
+                0f);
+            if (_lastShadowStyle != style)
+            {
+                _material.SetVector(ShadowStyleId, style);
+                _lastShadowStyle = style;
+            }
         }
 
         private NativeSlot EnsureSlot(int index)
@@ -306,7 +383,7 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
-        private void AttachToCamera(Camera camera)
+        private void AttachToCamera(Camera camera, bool directMultiply)
         {
             DetachFromCamera();
             if (camera == null || _beforeLightingCmd == null || _compositeCmd == null || _maskTexture == null)
@@ -317,11 +394,19 @@ namespace TSDynamicFoV.Rendering
             _beforeLightingCmd.ClearRenderTarget(false, true, Color.black);
 
             _compositeCmd.Clear();
-            RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
-            _compositeCmd.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
-            _compositeCmd.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
-            _compositeCmd.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, NativeCompositePass);
-            _compositeCmd.ReleaseTemporaryRT(TempColorId);
+            _directMultiplyMode = directMultiply;
+            if (directMultiply)
+            {
+                _compositeCmd.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, _material, NativeMultiplyPass);
+            }
+            else
+            {
+                RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
+                _compositeCmd.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
+                _compositeCmd.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
+                _compositeCmd.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, NativeCompositePass);
+                _compositeCmd.ReleaseTemporaryRT(TempColorId);
+            }
 
             camera.AddCommandBuffer(CameraEvent.BeforeLighting, _beforeLightingCmd);
             camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, _compositeCmd);
@@ -373,6 +458,9 @@ namespace TSDynamicFoV.Rendering
             DetachFromCamera();
             ReleaseMaskTexture();
             _retainedSources.Clear();
+            _lastBoundMask = null;
+            _lastEnabledWeight = -1f;
+            _lastShadowStyle = new Vector4(-1f, -1f, -1f, -1f);
             ActiveCount = ShadowedCount = 0;
 
             for (int i = 0; i < MaxSlots; i++)

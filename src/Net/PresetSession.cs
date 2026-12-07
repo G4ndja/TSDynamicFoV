@@ -19,6 +19,7 @@ namespace TSDynamicFoV.Net
         private uint _receivedRevision;
         private PresetLibrary _remote;
         private bool _publish;
+        private bool _deferInitialPublish;
         private float _nextSend;
         private float _nextProbeLowerGm;
         private float _requestInterval = 2f;
@@ -134,6 +135,7 @@ namespace TSDynamicFoV.Net
                 if (!boardOrActorChanged)
                     ++_revision;
                 _publish = true;
+                _deferInitialPublish = HasLowerIdRemoteGm(out _);
                 _nextSend = 0f;
                 _lowerGmProbes = 0;
                 _nextProbeLowerGm = 0f;
@@ -143,6 +145,7 @@ namespace TSDynamicFoV.Net
                 _remote = null;
                 _receivedRevision = 0;
                 _publish = false;
+                _deferInitialPublish = false;
                 _nextSend = 0f;
                 _requestInterval = 2f;
                 _unansweredRequests = 0;
@@ -222,6 +225,15 @@ namespace TSDynamicFoV.Net
                     _nextProbeLowerGm = now + 3f;
                     _lowerGmProbes++;
                     send(lowerGmTarget, PresetPacket.Encode(_board, 0, null));
+                }
+
+                // Give a lower-ID modded co-GM one probe RTT to reply before broadcasting
+                // our own snapshot, avoiding a conflicting flash on joining players.
+                if (_deferInitialPublish)
+                {
+                    _deferInitialPublish = false;
+                    _nextSend = now + 0.35f;
+                    return;
                 }
 
                 if (_publish && now >= _nextSend)

@@ -1,29 +1,56 @@
 # TSDynamicFoV
 
-Динамическое поле зрения в стиле **Foundry VTT** для **TaleSpire**. Стены, колонны, двери и укрытия отбрасывают тени относительно точки зрения миниатюр. Интенсивность и цвет тени задаёт выбранный пресет сцены.
+> ⚠️ **Vibecoded Mod** — Built with AI in Google Antigravity (MIT).  
+> ⚠️ **Vibecoded мод** — создан с ИИ в Google Antigravity (MIT).
 
-## Пресеты сцены
+---
 
-В окне **End → Пресеты** выберите **Данж**, **Город** или **Исследование**. Для каждого слота отдельно сохраняются название, затемнение, обесцвечивание и холодный оттенок. Нажмите **Переименовать**, чтобы задать своё название. Исходное затемнение составляет 85%, 45% и 60% соответственно. По умолчанию выбрано **Исследование**.
+## English
 
-Для совместной игры установите TSDynamicFoV версии 1.1 у мастера и у игроков. Выбор мастера, переименование и изменения ползунков применяются у участников той же доски. Игрок, подключившийся позже, автоматически получает текущие пресеты. Пока действует пресет мастера, игрок видит его параметры в режиме просмотра. По выходе с доски снова доступны собственные сохранённые пресеты. Если на доске несколько мастеров, управляет мастер с наименьшим действующим Photon actor ID.
+Dynamic Field of View (Foundry VTT–style line of sight) for **TaleSpire** (BepInEx 5 + Photon).  
+**Walls, pillars, doors, and cover cast soft dynamic shadows from your miniatures' eyes** — hiding blocked rooms while keeping explored areas stylishly dimmed, with **smooth, low-overhead performance** and an optional Native shadow mode for lighter GPUs. Works great right out of the box.
 
-Фильтрация, разрешение карты теней, частота обновления, источники зрения и горячие клавиши настраиваются на своём компьютере. TSCharacterSheet5e для синхронизации не требуется.
+### Features
+- **Soft PCSS or Fast Native Shadows (`Graphics → Render Method`)**: Switch live between **Shadow Map / PCSS** (`256` / `512` / `1024`, soft contact-hardening shadows with smooth roofs and textured floors) and **Native** (TaleSpire's built-in Unity shadows with **Soft** or **Hard** filtering — zero extra shadow maps).
+- **3 Editable Atmosphere Presets with Automatic Multiplayer Sync**: Customize **Dungeon**, **City**, and **Exploration** slots (darkness, desaturation, and cool tint, plus custom preset names). The GM's active preset automatically syncs to every player on the current board over Photon.
+- **Flexible Multi-Source Vision (Up to 12 Miniatures)**: Choose **Auto**, **Selected**, **Owned**, or **Party** sources, with automatic support for TaleSpire's built-in **Toggle Vision Limit** or your own custom vision range and soft edge fade.
+- **Smooth Movement & Interactive Doors**: Configure live shadow update cadence while dragging miniatures (**On Stop**, **15 Hz**, **30 Hz**, **60 Hz**, or **Instant**), with automatic shadow updates when doors and interactive props animate.
+- **Clean EN / RU Menu**: Compact dark in-game settings panel with personal local graphics options for every player and an instant **EN / RU** language switcher in the header.
 
-## Управление
+### Controls
+- **`Home`** — Toggle Field of View on / off.
+- **`End`** — Open / close the `TSDynamicFoV` settings window (`Esc` closes the menu).
+- Both hotkeys can be rebound directly in **`End → Controls`**.
 
-- **Home** включает и выключает поле зрения. При первом запуске мод включён.
-- **End** открывает и скрывает окно настроек. Горячие клавиши можно переназначить в этом окне.
-- Режим **Авто** показывает игроку зрение его миниатюр, а ГМ может включить просмотр от выбранной миниатюры. Доступны также режимы **Выбранная**, **Мои** и **Партия**. Мод поддерживает до 12 источников зрения.
-- При включённом **Toggle Vision Limit** применяется дальность текущей формы миниатюры. Иначе используется дальность из окна настроек.
+### Installation
+- Install via **Gale** or **r2modman** directly from Thunderstore, or import the `.zip` from [GitHub Releases](https://github.com/G4ndja/TSDynamicFoV/releases) as a local mod.
 
-## Края, геометрия и производительность
+---
 
-- В разделе **Графика → Метод рендера** доступно переключение на ходу между двумя режимами:
-  - **Карта / PCSS** — собственные кубмапы препятствий мода (с иерархическим `8x8` ускорением PCSS, упрощёнными скатами крыш и выравниванием рельефа полов).
-  - **Нативный** — использует штатный конвейер теней TaleSpire / Unity с отсечением граней по пирамиде камеры и выбором **Мягкие** или **Жёсткие** тени (разрешение и дистанция задаются настройками графики игры, а кубмапы мода освобождаются).
-- **Быстро (1)**, **Баланс (4)** и **Плавно (9)** используют фильтрацию кубмапы с разной шириной выборки. **PCSS** расширяет полутень по мере удаления от препятствия и использует темпоральную стабилизацию, если её поддерживает видеокарта.
-- Для PCSS доступны экранные режимы **Высокое · 100%** и **Низкое · 50%**. Режим 50% рассчитывает маску с половинной шириной и высотой, затем уточняет её по глубине кадра.
-- Разрешение кубмапы в режиме **Карта / PCSS** задаётся независимо от экранной маски: **256**, **512** и **1024** на грань.
-- **Обновление при движении** ограничивает захват до 15, 30 или 60 Гц. Режим **При стопе** обновляет захват после остановки, **Сразу** обновляет его без ограничения частоты.
-- По умолчанию используются **Карта / PCSS**, **PCSS**, **100%**, **1024** и **60 Гц**.
+## Русский
+
+Мод динамического поля зрения (Field of View в стиле Foundry VTT) для **TaleSpire** (BepInEx 5 + Photon).  
+**Стены, колонны, двери и укрытия отбрасывают мягкие динамические тени от глаз миниатюр** — скрывая обзор за препятствиями и оставляя настраиваемое затемнение вне прямой видимости, с **высокой производительностью** и альтернативным Нативным режимом для слабых видеокарт. Всё готово к работе сразу после установки.
+
+### Возможности
+- **Мягкие тени PCSS или быстрый Нативный режим (`Графика → Метод рендера`)**: мгновенное переключение между **Картой / PCSS** (`256` / `512` / `1024`, мягкие тени с контактным упрочнением и аккуратной работой на крышах и рельефных полах) и **Нативным** режимом (штатные тени TaleSpire / Unity с выбором **Мягкие** или **Жёсткие** без дополнительных карт теней).
+- **3 редактируемых пресета атмосферы с сетевой синхронизацией**: настраивайте слоты **Dungeon**, **City** и **Exploration** (затемнение, обесцвечивание, холодный оттенок и собственные названия). Выбранный мастером (ГМ) пресет автоматически синхронизируется со всеми игроками на текущей доске через Photon.
+- **Гибкие источники зрения (до 12 миниатюр)**: режимы **Авто**, **Выбранная**, **Мои** и **Партия**, с автоматической поддержкой встроенного **Toggle Vision Limit** TaleSpire либо собственной дальности зрения и плавного затухания границы.
+- **Плавное движение и интерактивные двери**: выбор частоты обновления при перетаскивании миниатюр (**При стопе**, **15 Гц**, **30 Гц**, **60 Гц**, **Сразу**) и автоматический пересчёт теней при открытии дверей и других интерактивных объектов.
+- **Удобный интерфейс `EN / RU`**: компактное тёмное меню с личными настройками графики у каждого игрока и мгновенным переключателем языка **EN / RU** в шапке окна.
+
+### Управление
+- **`Home`** — включить / выключить поле зрения.
+- **`End`** — открыть / закрыть окно настроек `TSDynamicFoV` (`Esc` закрывает окно).
+- Обе горячие клавиши можно переназначить прямо в меню **`End → Управление`**.
+
+### Установка
+- Установите через **Gale** или **r2modman** из Thunderstore либо импортируйте `.zip` из [GitHub Releases](https://github.com/G4ndja/TSDynamicFoV/releases) как локальный мод.
+
+---
+
+### Credits, Open-Source Algorithms & License
+- **Modding Flag & Login Badge**: Adapted from [SetInjectionFlag](https://github.com/TaleSpire-Modding/SetInjectionFlag) (`Barry Coding`, `HolloFox`, MIT).
+- **Soft Shadow Filtering (PCSS)**: Based on Percentage-Closer Soft Shadows (Randima Fernando, NVIDIA).
+
+Full legal notices: [THIRD-PARTY-NOTICES.md](https://github.com/G4ndja/TSDynamicFoV/blob/main/THIRD-PARTY-NOTICES.md) · Licensed under the **[MIT License](https://github.com/G4ndja/TSDynamicFoV/blob/main/LICENSE)**.
