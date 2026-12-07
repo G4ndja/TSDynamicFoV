@@ -3,6 +3,10 @@
 > ⚠️ **Vibecoded Mod** — Built with AI in Google Antigravity (MIT).  
 > ⚠️ **Vibecoded мод** — создан с ИИ в Google Antigravity (MIT).
 
+| Before (Vanilla) | After (TSDynamicFoV) |
+| :---: | :---: |
+| ![Before — Vanilla TaleSpire](https://raw.githubusercontent.com/G4ndja/TSDynamicFoV/main/docs/before.jpg) | ![After — TSDynamicFoV](https://raw.githubusercontent.com/G4ndja/TSDynamicFoV/main/docs/after.jpg) |
+
 ---
 
 ## English
