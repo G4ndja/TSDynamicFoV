@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.4
+
+### English
+- **Fixed Native Mode Miniature Self-Shadowing**: Excluded miniature, selection, dice, and floating UI layers from Native FoV shadow casters so miniatures no longer cast self-shadows onto the ground (matching Shadow Map / PCSS mode).
+- **Fixed Simultaneous UI Crash with TSCustomLut**: Assigned a unique IMGUI window ID and added layout-pass state snapshotting so opening `TSDynamicFoV` alongside `TSCustomLut` never throws `ArgumentException` or breaks either window.
+- **Refreshed Dark-Slate UI**: Updated the settings window to match the unified `TSCustomLut` suite aesthetic — 1px bordered cards and buttons, crisp `Segoe UI` typography, compact single-button `EN / RU` header toggle, top `FoV: ON/OFF` + `Refresh` bar, sleek custom sliders with RMB reset to default, and adaptive per-tab window height.
+
+### Русский
+- **Исправлены тени от самих миниатюр в Нативном режиме**: слои миниатюр, выделения, кубиков и плавающего UI исключены из источников теней Нативного режима — миниатюры больше не отбрасывают тень сами от себя (как и в режиме Карта / PCSS).
+- **Исправлен краш при одновременном открытии с TSCustomLut**: выдан уникальный IMGUI `WindowId` и добавлен снимок состояния на проходе `Layout`, благодаря чему одновременное открытие окон `TSDynamicFoV` и `TSCustomLut` больше не спамит `ArgumentException` и не ломает интерфейс.
+- **Обновлён интерфейс в стиле `TSCustomLut`**: карточки и кнопки с тонкой обводкой `1px`, чёткий шрифт `Segoe UI`, компактный переключатель `EN / RU` в шапке, верхняя панель `FoV: ВКЛ/ВЫКЛ` + `Обновить`, аккуратные слайдеры со сбросом по ПКМ и адаптивная высота окна под каждую вкладку.
+
+---
+
 ## v1.2.3
 
 ### English

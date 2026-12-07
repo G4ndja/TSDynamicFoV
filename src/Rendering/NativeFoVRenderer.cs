@@ -278,9 +278,20 @@ namespace TSDynamicFoV.Rendering
             var light = host.AddComponent<Light>();
             light.enabled = false;
             light.type = LightType.Point;
-            light.cullingMask = _torchTemplate != null
+            // Exclude miniature, dice, selection, and floating UI layers so miniatures never cast
+            // self-shadows onto the board in Native mode (matching Shadow Map / PCSS behavior).
+            int excludedLayers = LayerMask.GetMask(
+                "Character",
+                "CreatureSelection",
+                "Dice",
+                "FloatingUI",
+                "PlacementTools",
+                "ToolSelection",
+                "OffscreenUiCapture");
+            int baseMask = _torchTemplate != null
                 ? _torchTemplate.cullingMask
                 : ~LayerMask.GetMask("OffscreenUiCapture", "GameMatNoCreatureLights", "TileAndPropsNoCreatureLights");
+            light.cullingMask = baseMask & ~excludedLayers;
             light.shadowBias = _torchTemplate != null ? _torchTemplate.shadowBias : 0.04f;
             light.shadowNormalBias = _torchTemplate != null ? _torchTemplate.shadowNormalBias : 0.35f;
             light.useViewFrustumForShadowCasterCull = true;
