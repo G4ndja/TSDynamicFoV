@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.2.5
+
+### English
+- **Bug Fixes (Final Code & Shader Audit)**:
+  - Fixed `1024` PCSS wide-penumbra light leaks behind thin pillars, doorframes, and wall corners standing in front of partial sky or depth breaks (`fragLowCube`).
+  - Fixed multiplayer GM preset snapshots being dropped when a solo GM briefly toggled Player Mode preview and changed presets within the 0.5s roster poll window.
+  - Fixed miniature eye height freezing on mid-drag hop/tilt poses after dropping a miniature (added post-drop landing settle resample) and added detection for in-place Knockdown / Prone height changes.
+  - Fixed a potential `NullReferenceException` fallback on boards containing occluder-only assets (`Mesh == null, OccluderMesh != null`).
+  - Fixed `50%` PCSS FP16 depth-quantization banding when zoomed far out, silhouette false full-res fallbacks, `RenderTexture.active` restoration after cubemap downsampling, UV orientation consistency across composite passes, and OOM exception safety during party resize.
+- **CPU, GPU & VRAM Performance Optimizations**:
+  - Eliminated full-party cubemap recapture storms when distant board zones stream in (spatial bounds filtering) and when adjusting the Vision Range slider (asymmetric recapture + 8-tile quantized growth).
+  - Double-buffered temporal shadow history (eliminating temporary history RT + `CopyTexture`) and enabled zero-copy direct-multiply compositing for `50%` PCSS (`Desaturation = 0%` or `Darkness = 100%`), saving up to `~88 MB/frame` bandwidth at 1440p (`~199 MB/frame` at 4K).
+  - Added early squared-distance rejection and `clip()` pixel discard in Native mode (`Pass 6`) to skip ROP `Max` blending on out-of-range and occluded pixels.
+  - Shared transient indirect-draw `GraphicsBuffer` + culling `ComputeShader` across all 12 capture slots (~22 MB VRAM saved), cached `IndirectInstancingArgs` per asset renderer (eliminating thousands of `Mesh` icalls on zone crossings), deferred PCSS auxiliary cube allocation when using Basic/Soft PCF (~21 MB VRAM saved), upgraded coarse seam padding to `2x2` `Gather` (~4x fewer fetches), and released duplicate CPU roof-proxy buffers.
+
+### Русский
+- **Исправления ошибок (финальный аудит кода и шейдеров)**:
+  - Исправлены засветы широкой полутени `1024` PCSS за тонкими колоннами, дверными проёмами и углами стен на фоне частичного неба или перепада глубины (`fragLowCube`).
+  - Исправлена потеря мультиплеерной синхронизации пресетов ГМ при быстром переключении из предпросмотра игрока обратно в режим ГМ внутри 0.5-секундного окна опроса комнаты.
+  - Исправлено «залипание» высоты глаз миниатюры в позе прыжка/наклона после её установки на тайл (добавлен повторный замер после приземления) и добавлено отслеживание смены высоты при опрокидывании (Knockdown / Prone) на месте.
+  - Исправлен возможный `NullReferenceException` (откат на медленный режим захвата) на досках с occluder-only ассетами (`Mesh == null, OccluderMesh != null`).
+  - Исправлен FP16-бандинг глубины в `50%` PCSS на дальнем зуме, ложные переключения на полный проход у силуэтов, восстановление `RenderTexture.active` после даунсемплинга кубмап, единая ориентация UV во всех проходах и защита от `UnityException` при нехватке VRAM.
+- **Оптимизация производительности (CPU, GPU и VRAM)**:
+  - Убраны лишние перезахваты всей партии при подгрузке далёких зон доски (фильтрация по границам зоны) и при движении ползунка дальности зрения (асимметричный перезахват + квантование роста по 8 тайлов).
+  - Внедрена двойная буферизация истории (`ping-pong`, без временного RT и `CopyTexture`) и прямой проход умножения для `50%` PCSS (`Обесцвечивание = 0%` или `Затемнение = 100%`) — экономия до `~88 МБ/кадр` пропускной способности в 1440p (`~199 МБ/кадр` в 4K).
+  - В Нативном режиме (`Pass 6`) добавлены ранние проверки квадрата расстояния и `clip()` для отбрасывания невидимых и дальних пикселей без лишних операций ROP `Max`.
+  - Временный буфер аргументов и вычислительный шейдер отсечения теперь общие для всех 12 слотов (~22 МБ VRAM), метаданные `IndirectInstancingArgs` кэшируются на рендерер (убраны тысячи icall-вызовов при пересечении зон), вспомогательные кубмапы PCSS выделяются лениво (~21 МБ VRAM экономии в режимах PCF), обработка швов грубой кубмапы ускорена в ~4 раза через `2×2 Gather`, а CPU-копия буфера прокси-крыш освобождается после загрузки на GPU.
+
+---
+
 ## v1.2.4
 
 ### English

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
 using BepInEx.Logging;
+using Bouncyrock.Rendering;
 using HarmonyLib;
 using UnityEngine;
 
@@ -9,7 +10,24 @@ namespace TSDynamicFoV.Rendering
 {
     internal static class OccluderCaptureMeshes
     {
+        internal readonly struct CachedCaptureArgs
+        {
+            public readonly Mesh Mesh;
+            public readonly int SubMeshIndex;
+            public readonly IndirectInstancingArgs Args;
+
+            public CachedCaptureArgs(Mesh mesh, int subMeshIndex, IndirectInstancingArgs args)
+            {
+                Mesh = mesh;
+                SubMeshIndex = subMeshIndex;
+                Args = args;
+            }
+        }
+
         private static readonly Dictionary<Mesh, Mesh> Cache = new Dictionary<Mesh, Mesh>();
+        private static readonly Dictionary<AssetMeshRenderer, CachedCaptureArgs> ArgsCache =
+            new Dictionary<AssetMeshRenderer, CachedCaptureArgs>();
+        private static int _argsCacheFloorRevision = -1;
         private static Harmony _patch;
         public static Camera CaptureCamera;
 
@@ -69,12 +87,45 @@ namespace TSDynamicFoV.Rendering
             return FloorCaptureMeshes.Get(renderer) ?? renderer.OccluderMesh;
         }
 
+        internal static CachedCaptureArgs GetCaptureArgs(AssetMeshRenderer renderer)
+        {
+            int floorRev = FloorCaptureMeshes.Revision;
+            if (_argsCacheFloorRevision != floorRev)
+            {
+                ArgsCache.Clear();
+                _argsCacheFloorRevision = floorRev;
+            }
+
+            if (ArgsCache.TryGetValue(renderer, out CachedCaptureArgs cached))
+                return cached;
+
+            Mesh mesh = CaptureMesh(renderer, out uint proxyIndexCount);
+            if (mesh == null)
+            {
+                cached = default;
+            }
+            else
+            {
+                Mesh argsMesh = renderer.Mesh != null ? renderer.Mesh : mesh;
+                int subMesh = Mathf.Clamp(renderer.SubMeshIndex, 0, Math.Max(0, argsMesh.subMeshCount - 1));
+                var args = new IndirectInstancingArgs(argsMesh, subMesh);
+                if (proxyIndexCount != 0)
+                    args.IndexCountPerInstance = proxyIndexCount;
+                cached = new CachedCaptureArgs(mesh, subMesh, args);
+            }
+
+            ArgsCache[renderer] = cached;
+            return cached;
+        }
+
         public static void Clear()
         {
             CaptureCamera = null;
             foreach (var mesh in Cache.Values)
                 if (mesh != null) UnityEngine.Object.Destroy(mesh);
             Cache.Clear();
+            ArgsCache.Clear();
+            _argsCacheFloorRevision = -1;
             FloorCaptureMeshes.ClearProxies();
         }
 

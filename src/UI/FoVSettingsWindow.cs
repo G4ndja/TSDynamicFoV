@@ -600,6 +600,8 @@ namespace TSDynamicFoV.UI
             bool resetRequested = false;
             if (editable && ev != null && ev.type == EventType.MouseDown && ev.button == 1 && sliderRect.Contains(ev.mousePosition))
             {
+                if (GUIUtility.hotControl != 0)
+                    GUIUtility.hotControl = 0;
                 ev.Use();
                 resetRequested = true;
             }
@@ -621,6 +623,8 @@ namespace TSDynamicFoV.UI
                 var rowRect = new Rect(labelRect.xMin, yMin, valRect.xMax - labelRect.xMin, yMax - yMin);
                 if (rowRect.Contains(ev.mousePosition))
                 {
+                    if (GUIUtility.hotControl != 0)
+                        GUIUtility.hotControl = 0;
                     ev.Use();
                     resetRequested = true;
                 }
@@ -896,6 +900,8 @@ namespace TSDynamicFoV.UI
             bool resetRequested = false;
             if (ev != null && ev.type == EventType.MouseDown && ev.button == 1 && sliderRect.Contains(ev.mousePosition))
             {
+                if (GUIUtility.hotControl != 0)
+                    GUIUtility.hotControl = 0;
                 ev.Use();
                 resetRequested = true;
             }
@@ -916,6 +922,8 @@ namespace TSDynamicFoV.UI
                 var rowRect = new Rect(labelRect.xMin, yMin, valRect.xMax - labelRect.xMin, yMax - yMin);
                 if (rowRect.Contains(ev.mousePosition))
                 {
+                    if (GUIUtility.hotControl != 0)
+                        GUIUtility.hotControl = 0;
                     ev.Use();
                     resetRequested = true;
                 }
@@ -933,18 +941,16 @@ namespace TSDynamicFoV.UI
             DrawHotkeyBindRow(
                 L("Toggle FoV:", "Вкл / выкл FoV:"),
                 RebindTarget.Toggle,
-                _settings.ToggleHotkey.Value,
+                _settings.ToggleHotkey,
                 ref _cachedBindToggleKey,
-                ref _cachedBindToggleText,
-                key => _settings.ToggleHotkey.Value = key);
+                ref _cachedBindToggleText);
             GUILayout.Space(4f);
             DrawHotkeyBindRow(
                 L("Settings Menu:", "Окно настроек:"),
                 RebindTarget.Settings,
-                _settings.SettingsHotkey.Value,
+                _settings.SettingsHotkey,
                 ref _cachedBindSettingsKey,
-                ref _cachedBindSettingsText,
-                key => _settings.SettingsHotkey.Value = key);
+                ref _cachedBindSettingsText);
 
             if (_layoutIsRebinding)
             {
@@ -958,11 +964,11 @@ namespace TSDynamicFoV.UI
         private void DrawHotkeyBindRow(
             string label,
             RebindTarget target,
-            KeyCode currentKey,
+            BepInEx.Configuration.ConfigEntry<KeyCode> entry,
             ref KeyCode cachedKey,
-            ref string cachedKeyName,
-            Action<KeyCode> setKey)
+            ref string cachedKeyName)
         {
+            KeyCode currentKey = entry.Value;
             bool capturing = _rebindingTarget == target;
             string keyText;
             if (capturing)
@@ -992,7 +998,7 @@ namespace TSDynamicFoV.UI
             {
                 if (capturing)
                     _rebindingTarget = RebindTarget.None;
-                setKey(KeyCode.None);
+                entry.Value = KeyCode.None;
             }
             GUILayout.EndHorizontal();
         }

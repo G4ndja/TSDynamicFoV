@@ -165,6 +165,29 @@ namespace TSDynamicFoV.Rendering
                 _slots[i].Dirty = true;
         }
 
+        public bool MarkDirtyIntersecting(in Bounds zoneBounds)
+        {
+            bool anyMatched = false;
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                SlotState slot = _slots[i];
+                if (!slot.IsValid)
+                {
+                    slot.Dirty = true;
+                    continue;
+                }
+
+                float extent = Math.Max(1f, slot.CapturedRange);
+                var slotBounds = new Bounds(slot.CapturedEyePos, Vector3.one * (2f * extent));
+                if (slotBounds.Intersects(zoneBounds))
+                {
+                    slot.Dirty = true;
+                    anyMatched = true;
+                }
+            }
+            return anyMatched;
+        }
+
         public void ResetBoardCache()
         {
             DisposeSlotCaptures();
@@ -258,7 +281,7 @@ namespace TSDynamicFoV.Rendering
             }
 
             int sourceCount = Math.Min(activeSources.Count, MaxSlots);
-            if (!EnsureResources(resolution, sourceCount, logger))
+            if (!EnsureResources(resolution, sourceCount, needCoarseCube, logger))
                 return;
 
             if (FloorCaptureMeshes.ResolvePending())
@@ -294,7 +317,10 @@ namespace TSDynamicFoV.Rendering
                 }
 
                 float sourceCaptureRange = FoVLogic.ComputeEffectiveCaptureRange(captureRange, src.EffectiveRangeTiles);
-                _captureRanges[i] = sourceCaptureRange;
+                float quantizedCaptureRange = Mathf.Max(
+                    sourceCaptureRange,
+                    Mathf.Min(captureRange, Mathf.Ceil(sourceCaptureRange / 8f) * 8f));
+                _captureRanges[i] = quantizedCaptureRange;
                 var captureBounds = new Bounds(liveEyePos, Vector3.one * (2f * sourceCaptureRange));
 
                 if (anyZoneSettled && InteractiveZoneTracker.IntersectsSettledZone(in captureBounds))
@@ -307,8 +333,10 @@ namespace TSDynamicFoV.Rendering
                     slot.Dirty = true;
                 }
 
+                // Cubemaps store world-space squared distance, so a wider capture remains exact when range shrinks.
+                // Only recapture on range growth (quantized to 8-tile steps to avoid recapture storms while dragging sliders).
                 bool needsSceneCapture = !slot.IsValid || slot.Dirty || slot.CapturedBoardCounter != boardCounter ||
-                    Math.Abs(slot.CapturedRange - sourceCaptureRange) > 0.01f;
+                    sourceCaptureRange > slot.CapturedRange + 0.01f;
 
                 if (needsSceneCapture)
                 {
@@ -632,7 +660,15 @@ namespace TSDynamicFoV.Rendering
                 }
             }
 
-            Graphics.ExecuteCommandBuffer(_auxCmd);
+            RenderTexture previousActive = RenderTexture.active;
+            try
+            {
+                Graphics.ExecuteCommandBuffer(_auxCmd);
+            }
+            finally
+            {
+                RenderTexture.active = previousActive;
+            }
         }
 
         private void DrawBoardCubemap(BoardPresentation board, BoardOccluderCapture slotCapture, float3 eye, float range) =>
@@ -664,7 +700,7 @@ namespace TSDynamicFoV.Rendering
             }
         }
 
-        private bool EnsureResources(int resolution, int sourceCount, ManualLogSource logger)
+        private bool EnsureResources(int resolution, int sourceCount, bool needCoarseCube, ManualLogSource logger)
         {
             if (!_resourcesInitialized)
             {
@@ -728,7 +764,10 @@ namespace TSDynamicFoV.Rendering
             if (resolution == _requestedResolution && hasReadyTextures)
             {
                 if (neededTier <= _slotCapacity)
+                {
+                    SyncAuxTextures(needCoarseCube);
                     return true;
+                }
 
                 // Growing capacity at the same resolution: copy existing valid slices so stationary
                 // party miniatures never flash black when another source joins.
@@ -736,6 +775,7 @@ namespace TSDynamicFoV.Rendering
                 {
                     _requestedCapacity = neededTier;
                     _shrinkEligibleFrames = 0;
+                    SyncAuxTextures(needCoarseCube);
                     return true;
                 }
             }
@@ -743,7 +783,10 @@ namespace TSDynamicFoV.Rendering
             int capacity = neededTier;
             bool sameRequest = resolution == _requestedResolution && capacity == _requestedCapacity;
             if (sameRequest && hasReadyTextures)
+            {
+                SyncAuxTextures(needCoarseCube);
                 return true;
+            }
 
             double now = Time.unscaledTimeAsDouble;
             if (sameRequest && now < _nextAllocationAttempt)
@@ -762,7 +805,7 @@ namespace TSDynamicFoV.Rendering
                     continue;
                 try
                 {
-                    if (TryCreateRenderTextures(candidate, capacity))
+                    if (TryCreateRenderTextures(candidate, capacity, needCoarseCube))
                     {
                         if (candidate < resolution)
                             logger?.LogWarning($"FoV cubemap: {candidate} instead of {resolution} for {capacity} sources.");
@@ -1020,7 +1063,7 @@ namespace TSDynamicFoV.Rendering
             _requestedCapacity = targetTier;
         }
 
-        private bool TryCreateRenderTextures(int resolution, int capacity)
+        private bool TryCreateRenderTextures(int resolution, int capacity, bool needCoarseCube)
         {
             // Both native occluder materials write squared radial depth in red.
             _depthFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, FormatUsage.Render) &&
@@ -1043,15 +1086,45 @@ namespace TSDynamicFoV.Rendering
             _actualResolution = resolution;
             _slotCapacity = capacity;
 
+            if (needCoarseCube)
+                EnsureAuxTextures();
+
+            return true;
+        }
+
+        private void SyncAuxTextures(bool needCoarseCube)
+        {
+            if (needCoarseCube)
+            {
+                if (_coarseMaterial != null && (_coarseResolution == 0 || (_actualResolution > 256 && _lowResolution == 0)))
+                    EnsureAuxTextures();
+            }
+            else if (_lowResolution > 0 || _coarseResolution > 0)
+            {
+                ReleaseLowTextures();
+                ReleaseCoarseTextures();
+                for (int i = 0; i < MaxSlots; i++)
+                {
+                    _slots[i].HasLow = false;
+                    _slots[i].HasCoarse = false;
+                }
+            }
+        }
+
+        private void EnsureAuxTextures()
+        {
+            if (_coarseMaterial == null || _actualResolution <= 0 || _slotCapacity <= 0)
+                return;
+
             // Fixed 256x256 wide-penumbra cubemap when fine resolution > 256 so distant penumbras run
             // O(1) 3x3 = 9 Gathers at both 512 and 1024 instead of 36..144 Gathers!
-            if (_coarseMaterial != null && resolution > 256)
+            if (_actualResolution > 256 && _lowResolution == 0)
             {
                 const int lowRes = 256;
                 bool lowReady;
-                if (capacity > 1)
+                if (_slotCapacity > 1)
                 {
-                    _lowCubeArray = CreateCubeArray(lowRes, capacity, _depthFormat, "TSDynamicFoV_LowArray");
+                    _lowCubeArray = CreateCubeArray(lowRes, _slotCapacity, _depthFormat, "TSDynamicFoV_LowArray");
                     lowReady = _lowCubeArray != null;
                 }
                 else
@@ -1066,34 +1139,34 @@ namespace TSDynamicFoV.Rendering
                     ReleaseLowTextures();
             }
 
-            int coarseRes = resolution >= 512 ? 64 : 32;
-            _coarseFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render) &&
-                            SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Sample)
-                ? GraphicsFormat.R16G16B16A16_SFloat
-                : GraphicsFormat.R32G32B32A32_SFloat;
-            if (_coarseMaterial != null &&
-                SystemInfo.IsFormatSupported(_coarseFormat, FormatUsage.Render) &&
-                SystemInfo.IsFormatSupported(_coarseFormat, FormatUsage.Sample))
+            if (_coarseResolution == 0)
             {
-                bool coarseReady;
-                if (capacity > 1)
+                int coarseRes = _actualResolution >= 512 ? 64 : 32;
+                _coarseFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Render) &&
+                                SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.Sample)
+                    ? GraphicsFormat.R16G16B16A16_SFloat
+                    : GraphicsFormat.R32G32B32A32_SFloat;
+                if (SystemInfo.IsFormatSupported(_coarseFormat, FormatUsage.Render) &&
+                    SystemInfo.IsFormatSupported(_coarseFormat, FormatUsage.Sample))
                 {
-                    _coarseCubeArray = CreateCubeArray(coarseRes, capacity, _coarseFormat, "TSDynamicFoV_CoarseArray");
-                    coarseReady = _coarseCubeArray != null;
-                }
-                else
-                {
-                    _coarseScratchCubemap = CreateCube(coarseRes, 0, _coarseFormat, "TSDynamicFoV_CoarseScratch");
-                    coarseReady = _coarseScratchCubemap != null;
-                }
+                    bool coarseReady;
+                    if (_slotCapacity > 1)
+                    {
+                        _coarseCubeArray = CreateCubeArray(coarseRes, _slotCapacity, _coarseFormat, "TSDynamicFoV_CoarseArray");
+                        coarseReady = _coarseCubeArray != null;
+                    }
+                    else
+                    {
+                        _coarseScratchCubemap = CreateCube(coarseRes, 0, _coarseFormat, "TSDynamicFoV_CoarseScratch");
+                        coarseReady = _coarseScratchCubemap != null;
+                    }
 
-                if (coarseReady)
-                    _coarseResolution = coarseRes;
-                else
-                    ReleaseCoarseTextures();
+                    if (coarseReady)
+                        _coarseResolution = coarseRes;
+                    else
+                        ReleaseCoarseTextures();
+                }
             }
-
-            return true;
         }
 
         private static RenderTexture CreateCube(int resolution, int depthBits, GraphicsFormat format, string name)
@@ -1110,12 +1183,20 @@ namespace TSDynamicFoV.Rendering
                 bindTextureMS = false,
                 antiAliasing = 1
             };
-            if (!rt.Create())
+            try
+            {
+                if (!rt.Create())
+                {
+                    UnityEngine.Object.Destroy(rt);
+                    return null;
+                }
+                return rt;
+            }
+            catch (UnityException)
             {
                 UnityEngine.Object.Destroy(rt);
                 return null;
             }
-            return rt;
         }
 
         private static RenderTexture CreateCubeArray(int resolution, int capacity, GraphicsFormat format, string name)
@@ -1138,12 +1219,20 @@ namespace TSDynamicFoV.Rendering
                 filterMode = FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp
             };
-            if (!rt.Create())
+            try
+            {
+                if (!rt.Create())
+                {
+                    UnityEngine.Object.Destroy(rt);
+                    return null;
+                }
+                return rt;
+            }
+            catch (UnityException)
             {
                 UnityEngine.Object.Destroy(rt);
                 return null;
             }
-            return rt;
         }
 
         private static Mesh CreateFullscreenQuadMesh()

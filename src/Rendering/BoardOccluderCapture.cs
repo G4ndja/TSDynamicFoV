@@ -10,14 +10,29 @@ using Object = UnityEngine.Object;
 namespace TSDynamicFoV.Rendering
 {
     /// <summary>
-    /// Transient scratch buffer for TS_Zone_MasterTransformBuffer shared across all capture slots.
-    /// Because CaptureSlot runs zone.Cull and _draw.Render synchronously, one growing buffer serves
-    /// all 12 slots instead of allocating up to 12 full-board structured buffers in VRAM.
+    /// Transient scratch resources shared across all up-to-12 capture slots:
+    /// TS_Zone_MasterTransformBuffer, TS_Zone_Draw_IndirectArgsBuffer, and one ComputeShader instance.
+    /// Because CaptureSlot runs CopyBuffer -> zone.Cull -> _draw.Render synchronously per slot,
+    /// sharing these transient buffers saves ~100-250 MB of structured/indirect VRAM on large boards.
     /// </summary>
     internal sealed class SharedTransformBuffer : IDisposable
     {
         public ComputeBuffer Buffer { get; private set; }
         public int Generation { get; private set; }
+        public GraphicsBuffer Args { get; private set; }
+        public int ArgsCapacity { get; private set; }
+        public int ArgsGeneration { get; private set; }
+        public ComputeShader Cull { get; private set; }
+        public int Kernel { get; private set; }
+
+        public void EnsureCull(ComputeShader prototype)
+        {
+            if (Cull != null)
+                return;
+
+            Kernel = prototype.FindKernel("TS_Zone_CullToFace");
+            Cull = Object.Instantiate(prototype);
+        }
 
         public void EnsureCapacity(int required)
         {
@@ -30,6 +45,21 @@ namespace TSDynamicFoV.Rendering
             Generation++;
         }
 
+        public void EnsureArgsCapacity(int catalogCapacity)
+        {
+            if (Args != null && catalogCapacity <= ArgsCapacity)
+                return;
+
+            Args?.Dispose();
+            int stride = GraphicsBuffer.IndirectDrawIndexedArgs.size;
+            Args = new GraphicsBuffer(
+                GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.CopyDestination,
+                catalogCapacity * 6,
+                stride);
+            ArgsCapacity = catalogCapacity;
+            ArgsGeneration++;
+        }
+
         public void Dispose()
         {
             if (Buffer != null)
@@ -38,12 +68,24 @@ namespace TSDynamicFoV.Rendering
                 Buffer = null;
                 Generation++;
             }
+            if (Args != null)
+            {
+                Args.Dispose();
+                Args = null;
+                ArgsCapacity = 0;
+                ArgsGeneration++;
+            }
+            if (Cull != null)
+            {
+                Object.Destroy(Cull);
+                Cull = null;
+                Kernel = 0;
+            }
         }
     }
 
-    // Read live board geometry with the same culling kernel as native view maps, but keep
-    // the capture's counters, offsets, and draw commands separate from board rendering while
-    // sharing the transient master transform scratch buffer across slots.
+    // Read live board geometry with the same culling kernel as native view maps, keeping per-slot
+    // immutable _template / _draw CommandBuffers while sharing transient transform/args/cull resources.
     internal sealed class BoardOccluderCapture : IDisposable
     {
         private static readonly int MasterTransforms = Shader.PropertyToID("TS_Zone_MasterTransformBuffer");
@@ -54,8 +96,6 @@ namespace TSDynamicFoV.Rendering
         private static readonly int EyePosition = Shader.PropertyToID("TS_Zone_CameraPosition");
         private readonly List<ZoneGpuState> _visible = new List<ZoneGpuState>();
         private readonly BList<ZonePresentation> _zones;
-        private readonly ComputeShader _cull;
-        private readonly int _kernel;
         private readonly CubemapFaceCommands _draw;
         private readonly SharedTransformBuffer _sharedTransforms;
         private int[] _counts = Array.Empty<int>();
@@ -63,8 +103,9 @@ namespace TSDynamicFoV.Rendering
         private int[] _offsets;
         private IndirectInstancingArgs[] _initialArgs;
         private ComputeBuffer _offsetBuffer;
-        private GraphicsBuffer _template, _args;
+        private GraphicsBuffer _template;
         private int _transformsGeneration = -1;
+        private int _argsGeneration = -1;
         private bool _layoutDirty = true;
         private int _floorRevision;
 
@@ -77,8 +118,7 @@ namespace TSDynamicFoV.Rendering
             _zones = zones?.GetType().GetField("List")?.GetValue(zones) as BList<ZonePresentation>
                 ?? throw new NotSupportedException("Board zone list unavailable.");
             _sharedTransforms = sharedTransforms ?? throw new ArgumentNullException(nameof(sharedTransforms));
-            _kernel = prototype.FindKernel("TS_Zone_CullToFace");
-            _cull = Object.Instantiate(prototype);
+            _sharedTransforms.EnsureCull(prototype);
             _draw = new CubemapFaceCommands();
         }
 
@@ -88,7 +128,9 @@ namespace TSDynamicFoV.Rendering
             RenderTexture target, Material occluder, Mesh floor, Material floorMaterial)
         {
             int meshCount = PlaceableManager.AssetMeshRendererCount;
-            if (meshCount > _counts.Length) ResizeCatalog(meshCount);
+            int requiredCatalog = Math.Max(meshCount, _sharedTransforms.ArgsCapacity);
+            if (requiredCatalog > _counts.Length || _sharedTransforms.Args == null)
+                ResizeCatalog(requiredCatalog);
             Array.Clear(_counts, 0, meshCount);
             _visible.Clear();
             var bounds = new Bounds(eye, Vector3.one * (2f * range));
@@ -117,24 +159,29 @@ namespace TSDynamicFoV.Rendering
             // Match the native kernel's capacity for two matrices per face instance.
             int required = checked(2 * 6 * total);
             _sharedTransforms.EnsureCapacity(required);
-            if (_transformsGeneration != _sharedTransforms.Generation)
+            if (_transformsGeneration != _sharedTransforms.Generation || _argsGeneration != _sharedTransforms.ArgsGeneration)
             {
                 _draw.Clear();
-                _cull.SetBuffer(_kernel, MasterTransforms, _sharedTransforms.Buffer);
                 _transformsGeneration = _sharedTransforms.Generation;
+                _argsGeneration = _sharedTransforms.ArgsGeneration;
                 _layoutDirty = true;
             }
             if (_layoutDirty || _floorRevision != FloorCaptureMeshes.Revision || CountsChanged(meshCount))
                 RecordLayout(meshCount, total, occluder);
 
-            // Reset only our arguments. Layout changes upload the immutable template once;
-            // moving the eye then requires a GPU copy and fresh visibility, with no GPU readback.
-            Graphics.CopyBuffer(_template, _args);
+            // Reset shared indirect args from this slot's immutable template, bind this slot's offsets,
+            // run visibility culling, and submit cached face command buffers synchronously.
+            ComputeShader cull = _sharedTransforms.Cull;
+            int kernel = _sharedTransforms.Kernel;
+            Graphics.CopyBuffer(_template, _sharedTransforms.Args);
             board.ShaderStateManager.GetGpuStateInternals(out var state);
-            _cull.SetBuffer(_kernel, ShaderState, state);
-            _cull.SetVector(EyePosition, new Vector4(eye.x, eye.y, eye.z, 1f));
-            _cull.SetInt(FaceStride, total);
-            foreach (var zone in _visible) zone.Cull(_kernel, _cull, null);
+            cull.SetBuffer(kernel, MasterTransforms, _sharedTransforms.Buffer);
+            cull.SetBuffer(kernel, DrawArgs, _sharedTransforms.Args);
+            cull.SetBuffer(kernel, Offsets, _offsetBuffer);
+            cull.SetBuffer(kernel, ShaderState, state);
+            cull.SetVector(EyePosition, new Vector4(eye.x, eye.y, eye.z, 1f));
+            cull.SetInt(FaceStride, total);
+            foreach (var zone in _visible) zone.Cull(kernel, cull, null);
             _draw.Render(camera, eye, range, target, floor, floorMaterial);
         }
 
@@ -150,18 +197,19 @@ namespace TSDynamicFoV.Rendering
             _draw.Clear();
             _offsetBuffer?.Release();
             _template?.Dispose();
-            _args?.Dispose();
-            int capacity = (count + 63) / 64 * 64;
+            int capacity = Math.Max(64, (count + 63) / 64 * 64);
+            _sharedTransforms.EnsureArgsCapacity(capacity);
+            // Match shared ArgsCapacity exactly so Graphics.CopyBuffer(_template, _sharedTransforms.Args)
+            // always sees identical buffer byte sizes across all slots.
+            capacity = _sharedTransforms.ArgsCapacity;
             _counts = new int[capacity];
             _lastCounts = new int[capacity];
             _offsets = new int[capacity];
             _initialArgs = new IndirectInstancingArgs[capacity * 6];
             int stride = GraphicsBuffer.IndirectDrawIndexedArgs.size;
             _template = new GraphicsBuffer(GraphicsBuffer.Target.CopySource, capacity * 6, stride);
-            _args = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.CopyDestination, capacity * 6, stride);
             _offsetBuffer = new ComputeBuffer(capacity, sizeof(int), ComputeBufferType.Structured);
-            _cull.SetBuffer(_kernel, DrawArgs, _args);
-            _cull.SetBuffer(_kernel, Offsets, _offsetBuffer);
+            _argsGeneration = _sharedTransforms.ArgsGeneration;
             _layoutDirty = true;
         }
 
@@ -174,16 +222,13 @@ namespace TSDynamicFoV.Rendering
                 _offsets[i] = offset;
                 if (_counts[i] == 0) continue;
                 var renderer = PlaceableManager.GetAssetMeshRendererByGlobalIndex(i);
-                var mesh = OccluderCaptureMeshes.CaptureMesh(renderer, out uint proxyIndexCount);
-                if (mesh != null)
+                var entry = OccluderCaptureMeshes.GetCaptureArgs(renderer);
+                if (entry.Mesh != null)
                 {
-                    // TaleSpire uses the visual submesh layout even for authored alternate occluders.
-                    var args = new IndirectInstancingArgs(renderer.Mesh, renderer.SubMeshIndex);
-                    if (proxyIndexCount != 0)
-                        args.IndexCountPerInstance = proxyIndexCount;
                     for (int face = 0; face < 6; ++face)
-                        _initialArgs[6 * i + face] = args;
-                    _draw.AddMesh(mesh, renderer.SubMeshIndex, material, i, offset, faceStride, _sharedTransforms.Buffer, _args);
+                        _initialArgs[6 * i + face] = entry.Args;
+                    _draw.AddMesh(entry.Mesh, entry.SubMeshIndex, material, i, offset, faceStride,
+                        _sharedTransforms.Buffer, _sharedTransforms.Args);
                 }
                 else
                 {
@@ -192,9 +237,12 @@ namespace TSDynamicFoV.Rendering
                 }
                 offset += _counts[i];
             }
-            _template.SetData(_initialArgs);
-            _offsetBuffer.SetData(_offsets);
-            Array.Copy(_counts, _lastCounts, meshCount);
+            if (meshCount > 0)
+            {
+                _template.SetData(_initialArgs, 0, 0, meshCount * 6);
+                _offsetBuffer.SetData(_offsets, 0, 0, meshCount);
+                Array.Copy(_counts, _lastCounts, meshCount);
+            }
             _floorRevision = FloorCaptureMeshes.Revision;
             _layoutDirty = false;
         }
@@ -204,8 +252,6 @@ namespace TSDynamicFoV.Rendering
             _draw.Dispose();
             _offsetBuffer?.Release();
             _template?.Dispose();
-            _args?.Dispose();
-            Object.Destroy(_cull);
         }
     }
 }

@@ -124,7 +124,7 @@ namespace TSDynamicFoV.Net
                         incoming = true;
                         foreach (var queued in _inbox)
                         {
-                            if (!_roomActors.Contains(queued.sender))
+                            if (!_roomActors.Contains(queued.sender) || !_gmActors.Contains(queued.sender))
                             {
                                 hasUnknownSender = true;
                                 break;

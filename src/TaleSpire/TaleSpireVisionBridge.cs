@@ -89,6 +89,9 @@ namespace TSDynamicFoV.TaleSpire
             public CreatureMorph Morph;
             public float HeightAboveBase;
             public Vector2 HorizontalOffset;
+            public float SettleAt;
+            public bool Settled;
+            public float NextProneCheckAt;
         }
 
         private struct CachedCandidateEntry
@@ -385,18 +388,48 @@ namespace TSDynamicFoV.TaleSpire
                 NGuid guid = asset.CreatureId.Value;
                 Quaternion rotation = asset.transform.rotation;
                 float maxHorizontalOffset = Mathf.Max(0f, (scale - 1f) * 0.35f);
+                float now = Time.unscaledTime;
                 float heightAboveBase;
                 Vector2 horizontalOffset;
 
-                // Freeze head-bone height & horizontal head offset while the miniature's base,
-                // scale, morph, and rotation (for 2x2+ creatures) are stationary so idle breathing
-                // animations never trigger 60 Hz cubemap re-captures and 2x2+ heads never snap back.
-                if (EyeHeightCache.TryGetValue(guid, out EyeHeightCacheEntry cached) &&
+                // Freeze head-bone height & horizontal offset while the miniature is stationary so
+                // idle breathing never triggers cubemap recaptures, re-sample once after landing
+                // settles (~0.35s post-drop), and detect large in-place height jumps (Knockdown/Prone) at 2 Hz.
+                bool hasCached = EyeHeightCache.TryGetValue(guid, out EyeHeightCacheEntry cached);
+                bool transformStationary = hasCached &&
                     ReferenceEquals(cached.Morph, activeMorph) &&
                     Mathf.Abs(cached.Scale - scale) <= 0.001f &&
                     (cached.BasePos - basePos).sqrMagnitude <= 0.0004f &&
-                    (maxHorizontalOffset <= 0f || Quaternion.Angle(cached.Rotation, rotation) <= 1f))
+                    (maxHorizontalOffset <= 0f || Quaternion.Angle(cached.Rotation, rotation) <= 1f);
+
+                if (transformStationary)
                 {
+                    if (!cached.Settled && now >= cached.SettleAt)
+                    {
+                        Vector3 headPos = hookHead.position;
+                        cached.HeightAboveBase = Mathf.Max(0.2f, headPos.y - basePos.y);
+                        cached.HorizontalOffset = maxHorizontalOffset > 0f
+                            ? Vector2.ClampMagnitude(new Vector2(headPos.x - basePos.x, headPos.z - basePos.z), maxHorizontalOffset)
+                            : Vector2.zero;
+                        cached.Settled = true;
+                        cached.NextProneCheckAt = now + 0.5f;
+                        EyeHeightCache[guid] = cached;
+                    }
+                    else if (cached.Settled && now >= cached.NextProneCheckAt)
+                    {
+                        cached.NextProneCheckAt = now + 0.5f;
+                        Vector3 headPos = hookHead.position;
+                        float liveHeight = Mathf.Max(0.2f, headPos.y - basePos.y);
+                        if (Mathf.Abs(liveHeight - cached.HeightAboveBase) > 0.22f)
+                        {
+                            cached.HeightAboveBase = liveHeight;
+                            cached.HorizontalOffset = maxHorizontalOffset > 0f
+                                ? Vector2.ClampMagnitude(new Vector2(headPos.x - basePos.x, headPos.z - basePos.z), maxHorizontalOffset)
+                                : Vector2.zero;
+                        }
+                        EyeHeightCache[guid] = cached;
+                    }
+
                     heightAboveBase = cached.HeightAboveBase;
                     horizontalOffset = cached.HorizontalOffset;
                 }
@@ -417,7 +450,10 @@ namespace TSDynamicFoV.TaleSpire
                         Scale = scale,
                         Morph = activeMorph,
                         HeightAboveBase = heightAboveBase,
-                        HorizontalOffset = horizontalOffset
+                        HorizontalOffset = horizontalOffset,
+                        SettleAt = now + 0.35f,
+                        Settled = false,
+                        NextProneCheckAt = now + 0.5f
                     };
                 }
 

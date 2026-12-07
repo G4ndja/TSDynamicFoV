@@ -143,12 +143,13 @@ namespace TSDynamicFoV.Rendering
             // Temporal reprojection is only needed to reconstruct 2x2 subpixel phase jitter in Half-res mode;
             // Full (100%) mode is 100% deterministic, so skipping history eliminates 3 extra fullscreen passes!
             bool useTemporal = useHalfResolution;
-            bool canDirectMultiply = !useHalfResolution && (preset.Desaturation == 0 || preset.Darkness >= 100);
             var frameSize = new Vector2Int(Math.Max(1, camera.scaledPixelWidth), Math.Max(1, camera.scaledPixelHeight));
             var maskSize = useHalfResolution
                 ? new Vector2Int((frameSize.x + 1) / 2, (frameSize.y + 1) / 2)
                 : Vector2Int.zero;
             bool historyChanged = _history.Resize(useTemporal ? frameSize : Vector2Int.zero);
+            bool canDirectMultiply = (preset.Desaturation == 0 || preset.Darkness >= 100) &&
+                                     (!useHalfResolution || _history.Active);
             if (camera != _attachedCamera || camera.allowHDR != _lastCameraHdr || !_cmdAttached ||
                 maskSize != _maskSize || _directMultiplyMode != canDirectMultiply || historyChanged)
             {
@@ -316,7 +317,6 @@ namespace TSDynamicFoV.Rendering
             if (camera == null || _cmdBuffer == null || _material == null)
                 return;
 
-            _cmdBuffer.Clear();
             _maskSize = maskSize;
             _directMultiplyMode = directMultiply;
             bool halfResolution = maskSize.x > 0;
@@ -325,29 +325,7 @@ namespace TSDynamicFoV.Rendering
                 ? new Vector4(maskSize.x, maskSize.y, 1f / maskSize.x, 1f / maskSize.y)
                 : Vector4.zero);
 
-            if (directMultiply)
-            {
-                // Zero temporary RenderTextures and zero Blit copies: attenuate CameraTarget in-place!
-                _cmdBuffer.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, _material, 8);
-            }
-            else
-            {
-                RenderTextureFormat fmt = camera.allowHDR ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
-                _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
-                _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
-                if (halfResolution)
-                {
-                    _cmdBuffer.GetTemporaryRT(MaskId, maskSize.x, maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
-                    _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
-                }
-                if (_history.Active)
-                    _history.Record(_cmdBuffer, TempColorId, _material);
-                else
-                    _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, halfResolution ? 2 : 0);
-                if (halfResolution)
-                    _cmdBuffer.ReleaseTemporaryRT(MaskId);
-                _cmdBuffer.ReleaseTemporaryRT(TempColorId);
-            }
+            RecordCommandBuffer(camera.allowHDR);
 
             if ((camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 camera.depthTextureMode |= DepthTextureMode.Depth;
@@ -356,6 +334,47 @@ namespace TSDynamicFoV.Rendering
             _attachedCamera = camera;
             _lastCameraHdr = camera.allowHDR;
             _cmdAttached = true;
+        }
+
+        private void RecordCommandBuffer(bool allowHdr)
+        {
+            _cmdBuffer.Clear();
+            bool halfResolution = _maskSize.x > 0;
+
+            if (_directMultiplyMode)
+            {
+                if (halfResolution && _history.Active)
+                {
+                    // Half-res temporal PCSS direct multiply: zero TempColorId copy, zero CopyTexture!
+                    _cmdBuffer.GetTemporaryRT(MaskId, _maskSize.x, _maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                    _cmdBuffer.Blit(Texture2D.whiteTexture, MaskId, _material, 1);
+                    _history.Record(_cmdBuffer, Texture2D.whiteTexture, _material, directMultiply: true);
+                    _cmdBuffer.ReleaseTemporaryRT(MaskId);
+                }
+                else
+                {
+                    // Zero temporary RenderTextures and zero Blit copies: attenuate CameraTarget in-place!
+                    _cmdBuffer.Blit(Texture2D.whiteTexture, BuiltinRenderTextureType.CameraTarget, _material, 8);
+                }
+            }
+            else
+            {
+                RenderTextureFormat fmt = allowHdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default;
+                _cmdBuffer.GetTemporaryRT(TempColorId, -1, -1, 0, FilterMode.Bilinear, fmt);
+                _cmdBuffer.Blit(BuiltinRenderTextureType.CameraTarget, TempColorId);
+                if (halfResolution)
+                {
+                    _cmdBuffer.GetTemporaryRT(MaskId, _maskSize.x, _maskSize.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                    _cmdBuffer.Blit(TempColorId, MaskId, _material, 1);
+                }
+                if (_history.Active)
+                    _history.Record(_cmdBuffer, TempColorId, _material, directMultiply: false);
+                else
+                    _cmdBuffer.Blit(TempColorId, BuiltinRenderTextureType.CameraTarget, _material, halfResolution ? 2 : 0);
+                if (halfResolution)
+                    _cmdBuffer.ReleaseTemporaryRT(MaskId);
+                _cmdBuffer.ReleaseTemporaryRT(TempColorId);
+            }
         }
 
         private void DetachCommandBuffer()
@@ -387,7 +406,10 @@ namespace TSDynamicFoV.Rendering
                 if (_pcssEnabled)
                     _material.SetMatrix(ViewProjId, projection * cam.worldToCameraMatrix);
                 if (_history.Active)
+                {
                     _history.BeginFrame(cam, _material, _maskSize.x > 0);
+                    RecordCommandBuffer(cam.allowHDR);
+                }
             }
         }
 

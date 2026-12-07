@@ -20,7 +20,7 @@ namespace TSDynamicFoV
     {
         public const string PluginGuid = "com.akmen.talespire.dynamicfov";
         public const string PluginName = "TSDynamicFoV";
-        public const string PluginVersion = "1.2.4";
+        public const string PluginVersion = "1.2.5";
 
         private readonly List<VisionCandidate> _candidates = new List<VisionCandidate>(32);
         private readonly List<ResolvedVisionSource> _activeSources = new List<ResolvedVisionSource>(FoVLogic.MaxSupportedSources);
@@ -316,7 +316,17 @@ namespace TSDynamicFoV
             RefreshBoardPresentationHook();
         }
 
-        private void OnZoneHasPresented(ZonePresentation zone) => InvalidateCapture();
+        private void OnZoneHasPresented(ZonePresentation zone)
+        {
+            if (zone == null)
+            {
+                InvalidateCapture();
+                return;
+            }
+
+            if (_captureService != null && _captureService.MarkDirtyIntersecting(zone.ZoneBoundsWithOverlap))
+                _renderer?.InvalidateHistory();
+        }
 
         private void InvalidateCapture()
         {

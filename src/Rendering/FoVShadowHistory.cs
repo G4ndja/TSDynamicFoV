@@ -5,8 +5,9 @@ using UnityEngine.Rendering;
 
 namespace TSDynamicFoV.Rendering
 {
-    // One persistent frame of visibility and eye depth. The command buffer writes
-    // to a temporary target first so it can safely read the previous frame.
+    // Double-buffered persistent frames of visibility and eye depth. Each frame reads
+    // the previous frame's buffer while writing directly into the alternate buffer,
+    // eliminating per-frame temporary RenderTextures and CopyTexture overhead.
     internal sealed class FoVShadowHistory : IDisposable
     {
         private static readonly int HistoryId = Shader.PropertyToID("_FoVHistory");
@@ -20,7 +21,8 @@ namespace TSDynamicFoV.Rendering
         private readonly Vector4[] _sourcePositions = new Vector4[FoVLogic.MaxSupportedSources];
         private readonly Vector4[] _sourceLivePositions = new Vector4[FoVLogic.MaxSupportedSources];
         private readonly Vector4[] _sourceParams = new Vector4[FoVLogic.MaxSupportedSources];
-        private RenderTexture _texture;
+        private readonly RenderTexture[] _textures = new RenderTexture[2];
+        private int _readIndex;
         private RenderTexture _depthCube;
         private Vector2Int _size;
         private int _boardCounter;
@@ -34,29 +36,39 @@ namespace TSDynamicFoV.Rendering
         private int _previousFrame = -1;
         private int _samplePhase;
 
-        public bool Active => _texture != null;
+        public bool Active => _textures[0] != null && _textures[1] != null;
 
         public bool Resize(Vector2Int size)
         {
-            if (size == _size && (_texture == null || _texture.IsCreated()))
+            if (size == _size &&
+                (_textures[0] == null || (_textures[0].IsCreated() && _textures[1] != null && _textures[1].IsCreated())))
+            {
                 return false;
+            }
 
             Dispose();
             _size = size;
             if (size.x == 0)
                 return true;
 
-            var texture = new RenderTexture(size.x, size.y, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+            for (int i = 0; i < 2; i++)
             {
-                name = "TSDynamicFoV_ShadowHistory",
-                hideFlags = HideFlags.HideAndDontSave,
-                filterMode = FilterMode.Point,
-                wrapMode = TextureWrapMode.Clamp
-            };
-            if (texture.Create())
-                _texture = texture;
-            else
-                UnityEngine.Object.Destroy(texture);
+                var texture = new RenderTexture(size.x, size.y, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+                {
+                    name = i == 0 ? "TSDynamicFoV_ShadowHistoryA" : "TSDynamicFoV_ShadowHistoryB",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                if (!texture.Create())
+                {
+                    UnityEngine.Object.Destroy(texture);
+                    Dispose();
+                    return true;
+                }
+                _textures[i] = texture;
+            }
+            _readIndex = 0;
             return true;
         }
 
@@ -119,19 +131,17 @@ namespace TSDynamicFoV.Rendering
             _previousViewDepth = _renderedViewDepth;
             _previousFrame = Time.frameCount;
             _samplePhase = (_samplePhase + 1) & 3;
+            _readIndex = 1 - _readIndex;
         }
 
-        public void Record(CommandBuffer command, int color, Material material)
+        public void Record(CommandBuffer command, RenderTargetIdentifier source, Material material, bool directMultiply)
         {
-            command.SetGlobalTexture(HistoryId, _texture);
-            command.GetTemporaryRT(OutputId, _size.x, _size.y, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
-            command.Blit(color, OutputId, material, 3);
-            command.Blit(color, BuiltinRenderTextureType.CameraTarget, material, 4);
-            if ((SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0)
-                command.CopyTexture(new RenderTargetIdentifier(OutputId), new RenderTargetIdentifier(_texture));
-            else
-                command.Blit(OutputId, _texture);
-            command.ReleaseTemporaryRT(OutputId);
+            RenderTexture readTex = _textures[_readIndex];
+            RenderTexture writeTex = _textures[1 - _readIndex];
+            command.SetGlobalTexture(HistoryId, readTex);
+            command.Blit(source, writeTex, material, 3);
+            command.SetGlobalTexture(OutputId, writeTex);
+            command.Blit(source, BuiltinRenderTextureType.CameraTarget, material, directMultiply ? 11 : 4);
         }
 
         public void Invalidate()
@@ -146,11 +156,17 @@ namespace TSDynamicFoV.Rendering
             _depthCube = null;
             _sourceCount = 0;
             _size = Vector2Int.zero;
-            if (_texture != null)
+            _readIndex = 0;
+            Shader.SetGlobalTexture(HistoryId, null);
+            Shader.SetGlobalTexture(OutputId, null);
+            for (int i = 0; i < 2; i++)
             {
-                _texture.Release();
-                UnityEngine.Object.Destroy(_texture);
-                _texture = null;
+                if (_textures[i] != null)
+                {
+                    _textures[i].Release();
+                    UnityEngine.Object.Destroy(_textures[i]);
+                    _textures[i] = null;
+                }
             }
         }
     }

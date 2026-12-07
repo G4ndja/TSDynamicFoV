@@ -1159,6 +1159,10 @@ public static class VerifyPcssRendering
             var posX = (Color[])clear.Clone();
             // Thin distant pillar at outer corner (512, 512) of 4x4 block [512..515, 512..515] (lowCell 128,128).
             posZ[512 * fineRes + 512].r = 484f;
+            // Finding 1.1: partial-sky + 25-tile wall (625) in center 2x2 [481..482, 513..514] + 12-tile pillar (144) in outer ring (480, 512) -> lowCell (120, 128).
+            posZ[513 * fineRes + 481].r = 625f;
+            posZ[514 * fineRes + 481].r = 625f;
+            posZ[512 * fineRes + 480].r = 144f;
             // Wall right across the +Z / +X seam at distance 6 tiles on bottom half of +Z right edge & +X left edge.
             for (int y = fineRes / 2; y < fineRes; y++)
             {
@@ -1201,6 +1205,9 @@ public static class VerifyPcssRendering
             float pillarSample = readLow.GetPixel(128, 128).r;
             if (pillarSample > 550f || pillarSample < 400f)
                 throw new InvalidOperationException($"C5/GPU5 failed: expected distant thin pillar (~484) in lowArray slot 1 +Z (128,128), got {pillarSample}");
+            float partialSkyPillar = readLow.GetPixel(120, 128).r;
+            if (partialSkyPillar > 200f || partialSkyPillar < 100f)
+                throw new InvalidOperationException($"Finding 1.1 failed: expected foreground pillar (~144) in partial-sky+wall block (120,128), got {partialSkyPillar}");
 
             // 2. Verify C1 (Pass 8 direct multiply with _FoVFrameSize matches Pass 0 pixel-for-pixel)
             //    AND GPU3 (coarse early-outs across +Z/+X seam match unaccelerated PCSS).

@@ -76,8 +76,8 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
     float globalMaxDepth = 1e30;
     float maxActiveHitY = 1e30;
     float globalMinHitY = -1e30;
-    uint maskAny = 0u;
-    uint maskAboveFloor = 0u;
+    bool anyActive = false;
+    bool anyAboveFloor = false;
 
     bool earlyExit = false;
     float earlyExitValue = 1.0;
@@ -98,12 +98,10 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
         for (int cy = cMin.y; cy <= cMax.y; ++cy)
         {
             float csy = (cy + 0.5) * coarseStep - 1.0;
-            int dy = cy - cMin.y;
             [loop]
             for (int cx = cMin.x; cx <= cMax.x; ++cx)
             {
                 float csx = (cx + 0.5) * coarseStep - 1.0;
-                uint bit = 1u << (dy * 4 + (cx - cMin.x));
                 float4 mm = SAMPLE_FOV_COARSE(n + u * csx + v * csy, slice);
                 globalMinDepth = min(globalMinDepth, mm.x);
                 globalMaxDepth = max(globalMaxDepth, mm.y);
@@ -111,9 +109,9 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
                 if (mm.x < radialLimit)
                 {
                     maxActiveHitY = max(maxActiveHitY, mm.z);
-                    maskAny |= bit;
+                    anyActive = true;
                     if (mm.z - delta.y > 0.065)
-                        maskAboveFloor |= bit;
+                        anyAboveFloor = true;
                 }
             }
         }
@@ -163,7 +161,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
 
         bool resolved = false;
         float earlyResult = 1.0;
-        uint coarseActiveMask = floorWeight >= 0.9999 ? maskAboveFloor : maskAny;
+        bool coarseHasActive = floorWeight >= 0.9999 ? anyAboveFloor : anyActive;
 
         // Stage 2: Exact normal-aware lit & solid-shadow early-outs
         [branch]
@@ -176,7 +174,7 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
             float syMax = (footprintMax.y + 0.5) * stepSize - 1.0 + seamMargin;
             float maxLenSq = 1.0 + max(sxMin * sxMin, sxMax * sxMax) + max(syMin * syMin, syMax * syMax);
 
-            if (coarseActiveMask == 0u)
+            if (!coarseHasActive)
             {
                 earlyResult = 1.0;
                 resolved = true;
@@ -270,6 +268,8 @@ float PcssVisibility(float3 delta, float distance, float slice, float2 depthUv, 
                         {
                             float3 center = n + u * ((sx.x + sx.y) * 0.5) + v * ((sy.x + sy.y) * 0.5);
                             raw = GATHER_FOV_CUBE(center, slice).wzxy;
+                            if (all(raw >= farSq))
+                                continue;
                             float4 invLen = rsqrt(1.0 + (sx * sx).xyxy + (sy * sy).xxyy);
                             cosine = (localNormal.z + (localNormal.x * sx).xyxy + (localNormal.y * sy).xxyy) * invLen;
                             vertical = (n.y + (u.y * sx).xyxy + (v.y * sy).xxyy) * invLen;

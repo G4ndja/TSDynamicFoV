@@ -91,6 +91,8 @@ namespace TSDynamicFoV.Rendering
             var proxy = new Mesh { name = mesh.name + "_FoV", hideFlags = HideFlags.HideAndDontSave };
             proxy.vertices = vertices;
             proxy.triangles = padded;
+            proxy.RecalculateBounds();
+            proxy.UploadMeshData(true);
             return proxy;
         }
     }
