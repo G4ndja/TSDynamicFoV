@@ -184,9 +184,10 @@ namespace TSDynamicFoV.Rendering
             var renderer = PlaceableManager.GetAssetMeshRendererByIndex(index);
             if (TileAxes.TryGetValue(renderer, out var existing))
             {
-                if (existing.Up == 0 || existing.Up == up)
+                if (existing.Up == 0 || (existing.Up == up && math.abs(existing.Scale - scale) < 0.0001f))
                     return;
-                // If a prototype is also used upright or as a prop, keep its authored caster.
+                // A proxy is cached by renderer. Its inset depends on scale as well as
+                // orientation, so mixed uses must keep the authored caster.
                 TileAxes[renderer] = default;
             }
             else

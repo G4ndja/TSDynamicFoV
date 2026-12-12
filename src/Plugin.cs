@@ -311,19 +311,18 @@ namespace TSDynamicFoV
 
         private void HandleHotkeys()
         {
-            if ((_settingsWindow != null && _settingsWindow.IsCapturingHotkey) ||
-                TaleSpireVisionBridge.IsTextInputFocused())
-            {
-                return;
-            }
+            if (_settingsWindow != null && _settingsWindow.IsCapturingHotkey) return;
 
             KeyCode toggleKey = _settings.ToggleHotkey.Value;
-            if (toggleKey != KeyCode.None && Input.GetKeyDown(toggleKey))
-                _settings.Enabled.Value = !_settings.Enabled.Value;
-
             KeyCode settingsKey = _settings.SettingsHotkey.Value;
-            if (settingsKey != KeyCode.None && Input.GetKeyDown(settingsKey) && _settingsWindow != null)
+            bool toggle = toggleKey != KeyCode.None && Input.GetKeyDown(toggleKey);
+            bool menu = settingsKey != KeyCode.None && Input.GetKeyDown(settingsKey);
+            if ((!toggle && !menu) || TaleSpireVisionBridge.IsTextInputFocused()) return;
+
+            if (menu && _settingsWindow != null)
                 _settingsWindow.IsOpen = !_settingsWindow.IsOpen;
+            else if (toggle)
+                _settings.Enabled.Value = !_settings.Enabled.Value;
         }
 
         private void StopRendering()

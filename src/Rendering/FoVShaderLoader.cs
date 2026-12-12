@@ -46,10 +46,13 @@ namespace TSDynamicFoV.Rendering
                         return false;
                     }
 
-                    using (var ms = new MemoryStream())
+                    bundleBytes = new byte[checked((int)stream.Length)];
+                    int offset = 0;
+                    while (offset < bundleBytes.Length)
                     {
-                        stream.CopyTo(ms);
-                        bundleBytes = ms.ToArray();
+                        int read = stream.Read(bundleBytes, offset, bundleBytes.Length - offset);
+                        if (read == 0) throw new EndOfStreamException("Incomplete FoV shader resource.");
+                        offset += read;
                     }
                 }
 
@@ -69,11 +72,11 @@ namespace TSDynamicFoV.Rendering
                 if (shader == null)
                 {
                     Shader[] allShaders = _bundle.LoadAllAssets<Shader>();
-                    if (allShaders != null && allShaders.Length > 0)
-                        shader = allShaders[0];
+                    if (allShaders != null)
+                        shader = Array.Find(allShaders, s => s != null && s.name == TargetShaderName);
                 }
 
-                if (shader == null)
+                if (shader == null || shader.name != TargetShaderName)
                 {
                     StatusMessage = $"Shader '{TargetShaderName}' not found inside AssetBundle";
                     logger?.LogError(StatusMessage);
@@ -81,10 +84,10 @@ namespace TSDynamicFoV.Rendering
                 }
 
                 FoVShader = shader;
-                IsSupported = shader.isSupported;
+                IsSupported = shader.isSupported && shader.passCount >= 12;
                 if (!IsSupported)
                 {
-                    StatusMessage = $"Shader '{shader.name}' is not supported by this GPU/API";
+                    StatusMessage = $"Shader '{shader.name}' is unsupported or lacks one of the 12 required passes";
                     logger?.LogError(StatusMessage);
                     return false;
                 }
@@ -98,6 +101,11 @@ namespace TSDynamicFoV.Rendering
                 StatusMessage = $"Shader load error: {ex.Message}";
                 logger?.LogError($"Failed to load FoV shader bundle: {ex}");
                 return false;
+            }
+            finally
+            {
+                if (!IsSupported && _bundle != null)
+                    Dispose();
             }
         }
 

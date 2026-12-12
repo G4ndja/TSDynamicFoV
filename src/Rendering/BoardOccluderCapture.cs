@@ -108,6 +108,7 @@ namespace TSDynamicFoV.Rendering
         private int _argsGeneration = -1;
         private bool _layoutDirty = true;
         private int _floorRevision;
+        private int _recordedMeshCount = -1;
 
         public BoardOccluderCapture(BoardPresentation board, ComputeShader prototype, SharedTransformBuffer sharedTransforms)
         {
@@ -166,7 +167,8 @@ namespace TSDynamicFoV.Rendering
                 _argsGeneration = _sharedTransforms.ArgsGeneration;
                 _layoutDirty = true;
             }
-            if (_layoutDirty || _floorRevision != FloorCaptureMeshes.Revision || CountsChanged(meshCount))
+            if (_layoutDirty || _recordedMeshCount != meshCount ||
+                _floorRevision != FloorCaptureMeshes.Revision || CountsChanged(meshCount))
                 RecordLayout(meshCount, total, occluder);
 
             // Reset shared indirect args from this slot's immutable template, bind this slot's offsets,
@@ -244,6 +246,7 @@ namespace TSDynamicFoV.Rendering
                 Array.Copy(_counts, _lastCounts, meshCount);
             }
             _floorRevision = FloorCaptureMeshes.Revision;
+            _recordedMeshCount = meshCount;
             _layoutDirty = false;
         }
 

@@ -249,9 +249,11 @@ namespace TSDynamicFoV.Rendering
             slot.LastUsedFrame = 0;
         }
 
+        // A 1024 RFloat cubemap is 24 MiB. A two-person party needs no spare pair.
         private static int QuantizeCapacity(int sourceCount)
         {
             if (sourceCount <= 1) return 1;
+            if (sourceCount <= 2) return 2;
             if (sourceCount <= 4) return 4;
             if (sourceCount <= 8) return 8;
             return MaxSlots;
@@ -814,7 +816,6 @@ namespace TSDynamicFoV.Rendering
                 // party miniatures never flash black when another source joins.
                 if (TryResizePreservingSlots(neededTier, 0))
                 {
-                    _requestedCapacity = neededTier;
                     _shrinkEligibleFrames = 0;
                     SyncAuxTextures(needCoarseCube);
                     return true;
