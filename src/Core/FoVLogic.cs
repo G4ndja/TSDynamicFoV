@@ -116,7 +116,7 @@ namespace TSDynamicFoV.Core
             {
                 case VisionSourceMode.SelectedOnly:
                     AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
-                        CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
+                        CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: isGmMode);
                     break;
 
                 case VisionSourceMode.OwnedCreatures:
@@ -131,7 +131,7 @@ namespace TSDynamicFoV.Core
 
                     if (output.Count == 0 && isGmMode && gmPreviewSelected)
                         AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
-                            CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
+                            CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: isGmMode);
                     break;
 
                 case VisionSourceMode.ActiveParty:
@@ -151,7 +151,7 @@ namespace TSDynamicFoV.Core
                     {
                         if (gmPreviewSelected)
                             AddMatching(candidates, output, cap, defaultRangeTiles, captureRangeTiles,
-                                CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: true);
+                                CandidateFilter.SelectedOnly, onlySelected: false, includeHidden: isGmMode);
                     }
                     else
                     {
@@ -179,7 +179,7 @@ namespace TSDynamicFoV.Core
 
             return filter switch
             {
-                CandidateFilter.SelectedOnly => c.IsSelected,
+                CandidateFilter.SelectedOnly => c.IsSelected && (!c.IsHidden || includeHidden),
                 CandidateFilter.Owned => c.IsOwnedOrControlled && (!c.IsHidden || includeHidden),
                 CandidateFilter.Party => c.IsInActiveParty && (!c.IsHidden || includeHidden),
                 CandidateFilter.SelectedNonHidden => c.IsSelected && !c.IsHidden,
@@ -217,7 +217,8 @@ namespace TSDynamicFoV.Core
                     break;
 
                 VisionCandidate candidate = candidates[i];
-                if (string.IsNullOrWhiteSpace(candidate.Id) || !MatchesFilter(in candidate, filter, onlySelected, includeHidden))
+                if (string.IsNullOrWhiteSpace(candidate.Id) || !MatchesFilter(in candidate, filter, onlySelected, includeHidden) ||
+                    !float.IsFinite(candidate.EyeX) || !float.IsFinite(candidate.EyeY) || !float.IsFinite(candidate.EyeZ))
                     continue;
 
                 bool seen = false;
@@ -232,7 +233,8 @@ namespace TSDynamicFoV.Core
                 if (seen)
                     continue;
 
-                bool useNative = candidate.IsVisionLimitActive && candidate.HasNativeRange;
+                bool useNative = candidate.IsVisionLimitActive && candidate.HasNativeRange &&
+                    float.IsFinite(candidate.NativeRangeTiles) && candidate.NativeRangeTiles >= 0f;
                 float range = useNative ? candidate.NativeRangeTiles : defaultRangeTiles;
 
                 float clampedCapture = Math.Max(1.0f, captureRangeTiles);
@@ -268,11 +270,12 @@ namespace TSDynamicFoV.Core
         public static bool ShouldCaptureMovement(
             DragUpdateMode mode, float distanceSq, double secondsSinceMotion, double secondsUntilCapture)
         {
-            if (mode == DragUpdateMode.Immediate)
-                return distanceSq > 0.0025f;
-
+            // Every mode must settle on the final position, even for a short drag.
             if (secondsSinceMotion >= 0.08)
                 return distanceSq > 0.0001f;
+
+            if (mode == DragUpdateMode.Immediate)
+                return distanceSq > 0.0025f;
 
             double tolerance = mode == DragUpdateMode.Smooth60Hz ? CaptureTimeTolerance : 0.0;
             if (secondsUntilCapture > tolerance)

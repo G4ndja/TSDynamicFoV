@@ -26,6 +26,7 @@ namespace VerifyDynamicFoV
             TestMaxSourcesCapAndDedup();
             TestRangeClampingAndHelpers();
             TestMovementCapture();
+            TestSelectionAndMotionEdges();
             TestHotkeyRebindHelper();
             TestLoginFormatter();
             PresetChecks.Run(Assert);
@@ -235,6 +236,26 @@ namespace VerifyDynamicFoV
             Assert(removed == baseText, "Remove with empty header cleanup should restore exact original text");
         }
 
+        private static void TestSelectionAndMotionEdges()
+        {
+            var candidates = new[] {
+                new VisionCandidate("hidden", "", 1,1,1, true,true,true,true, 5,true),
+                new VisionCandidate("invalid", "", float.NaN,1,1, true,true,true,false, 5,true)
+            };
+            var output = new List<ResolvedVisionSource>();
+            foreach (VisionSourceMode mode in Enum.GetValues<VisionSourceMode>())
+            {
+                FoVLogic.SelectActiveSources(candidates, mode, false, true, 10, 60, 12, output);
+                Assert(output.Count == 0, $"Player skips hidden and invalid eyes in {mode}");
+            }
+            FoVLogic.SelectActiveSources(candidates, VisionSourceMode.SelectedOnly, true, true, 10, 60, 12, output);
+            Assert(output.Count == 1 && output[0].Id == "hidden", "GM preview can still use hidden minis");
+            Assert(FoVLogic.ShouldCaptureMovement(DragUpdateMode.Immediate, 0.0009f, 0.1, 0),
+                "Immediate capture resolves the last three-hundredths of a tile");
+            Assert(!FoVLogic.ShouldCaptureMovement(DragUpdateMode.Immediate, 0.0009f, 0.01, 0),
+                "Subthreshold jitter while moving does not trigger a capture");
+        }
+
         private static void TestBuiltAssemblyEmbeddedBundle(string[] args)
         {
             if (args == null || args.Length == 0)
@@ -269,10 +290,10 @@ namespace VerifyDynamicFoV
             string header = Encoding.ASCII.GetString(embeddedBytes, 0, 7);
             Assert(header == "UnityFS", $"Expected UnityFS header in embedded AssetBundle, got '{header}'");
 
-            if (!string.IsNullOrEmpty(expectedBundlePath) && File.Exists(expectedBundlePath))
+            if (!string.IsNullOrEmpty(expectedBundlePath))
             {
                 byte[] diskBytes = File.ReadAllBytes(expectedBundlePath);
-                Assert(embeddedBytes.Length == diskBytes.Length, "Embedded AssetBundle byte length differs from disk bundle");
+                Assert(embeddedBytes.AsSpan().SequenceEqual(diskBytes), "Embedded AssetBundle differs from disk bundle");
             }
         }
     }

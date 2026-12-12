@@ -63,7 +63,8 @@ namespace TSDynamicFoV.Net
         {
             revision = 0;
             library = null;
-            if (packet == null || packet.Length < HeaderSize || packet.Length > MaxBytes) return false;
+            if (packet == null || packet.Length < HeaderSize || packet.Length > MaxBytes ||
+                packet[5] != (expectSnapshot ? Snapshot : Request)) return false;
             try
             {
                 using var input = new MemoryStream(packet, false);

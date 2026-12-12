@@ -18,7 +18,9 @@ namespace TSDynamicFoV.TaleSpire
         {
             try
             {
-                return BoardSessionManager.HasBoardAndIsInNominalState
+                return BoardSessionManager.HasInstance && BoardSessionManager.InBoard
+                    && BoardSessionManager.HasBoardAndIsInNominalState
+                    && BoardSessionManager.CurrentBoardInfo.IsValid
                     && BoardSessionManager.Board != null
                     && BoardSessionManager.BoardPresentation != null
                     && ViewPointManager.HasInstance
@@ -36,7 +38,7 @@ namespace TSDynamicFoV.TaleSpire
         {
             try
             {
-                return BoardSessionManager.BoardPresentation;
+                return BoardSessionManager.HasInstance && BoardSessionManager.InBoard ? BoardSessionManager.BoardPresentation : null;
             }
             catch
             {
@@ -122,12 +124,15 @@ namespace TSDynamicFoV.TaleSpire
         private static VisionSourceMode _rosterMode;
         private static bool _rosterGmMode;
         private static bool _rosterLocalLimited;
+        private static PlayerGuid _rosterPlayer;
+        private static VisionLimitManager _rosterLimit;
 
         public static void ClearCaches()
         {
             CreatureIds.Clear();
             EyeHeightCache.Clear();
             CachedRoster.Clear();
+            _rosterLimit = null;
             _rosterValidUntil = -1f;
             _rosterBoardCounter = int.MinValue;
         }
@@ -147,14 +152,18 @@ namespace TSDynamicFoV.TaleSpire
                 VisionLimitManager.TryGetInstance(out var visionLimit);
                 bool localLimited = visionLimit != null && visionLimit.GetPlayerVisionLimitState(player);
 
+                // The selected-only path reads live state and must not overwrite the full roster.
                 if (mode == VisionSourceMode.SelectedOnly || (mode == VisionSourceMode.Auto && isGmMode))
                 {
-                    var owners = isGmMode && visionLimit != null && !localLimited
-                        ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
-                        : null;
                     if (selected.Value != NGuid.Empty && CreaturePresenter.TryGetAsset(selected, out var asset))
-                        AddCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
-                            owners, eyeHeightOffset, includeNames, buffer);
+                    {
+                        var owners = isGmMode && visionLimit != null && !localLimited
+                            ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
+                            : null;
+                        if (TryReadCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
+                            owners, out var entry))
+                            AppendCandidate(entry, eyeHeightOffset, includeNames, buffer);
+                    }
                     return;
                 }
 
@@ -162,7 +171,8 @@ namespace TSDynamicFoV.TaleSpire
                 bool cacheValid = !includeNames &&
                     now < _rosterValidUntil &&
                     _rosterBoardCounter == boardSyncCounter &&
-                    _rosterSelected == selected &&
+                    _rosterSelected == selected && _rosterPlayer.Value == player.Value &&
+                    ReferenceEquals(_rosterLimit, visionLimit) &&
                     _rosterMode == mode &&
                     _rosterGmMode == isGmMode &&
                     _rosterLocalLimited == localLimited;
@@ -181,16 +191,21 @@ namespace TSDynamicFoV.TaleSpire
 
                 if (!cacheValid)
                 {
+                    _rosterValidUntil = -1f;
                     CachedRoster.Clear();
                     var owners = isGmMode && visionLimit != null && !localLimited
                         ? CreatureOwnersField?.GetValue(null) as Dictionary<CreatureGuid, HashSet<PlayerGuid>>
                         : null;
                     foreach (var asset in CreaturePresenter.GetTempReadOnlyViewOfAllCreatureAssets())
                     {
-                        TryCacheCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited, owners);
+                        if (TryReadCandidate(asset, selected, player, mode, isGmMode, visionLimit, localLimited,
+                            owners, out var entry))
+                            CachedRoster.Add(entry);
                     }
                     _rosterValidUntil = now + CandidateRosterTtlSeconds;
                     _rosterBoardCounter = boardSyncCounter;
+                    _rosterPlayer = player;
+                    _rosterLimit = visionLimit;
                     _rosterSelected = selected;
                     _rosterMode = mode;
                     _rosterGmMode = isGmMode;
@@ -203,32 +218,26 @@ namespace TSDynamicFoV.TaleSpire
                     if (entry.Asset == null)
                         continue;
 
-                    Vector3 eye = ComputeEyeWorldPosition(entry.Asset, eyeHeightOffset);
-                    string displayName = null;
-                    if (includeNames)
-                    {
-                        displayName = entry.Asset.Name;
-                        displayName = string.IsNullOrWhiteSpace(displayName) ? "Creature" : displayName.Trim();
-                    }
-
-                    buffer.Add(new VisionCandidate(entry.TextId, displayName, eye.x, eye.y, eye.z,
-                        entry.IsSelected, entry.IsOwned, entry.IsParty, entry.IsHidden,
-                        entry.NativeRange, entry.HasNativeRange, entry.Limited));
+                    AppendCandidate(entry, eyeHeightOffset, includeNames, buffer);
                 }
             }
             catch
             {
-                // Board data may be unavailable while a board is loading or unloading.
+                // A partial roster must not survive a board transition or a destroyed asset.
+                buffer.Clear();
+                CachedRoster.Clear();
+                _rosterValidUntil = -1f;
             }
         }
 
-        private static void TryCacheCandidate(
+        private static bool TryReadCandidate(
             CreatureBoardAsset asset, CreatureGuid selected, PlayerGuid player, VisionSourceMode mode,
             bool isGmMode, VisionLimitManager visionLimit, bool localLimited,
-            Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners)
+            Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners, out CachedCandidateEntry entry)
         {
+            entry = default;
             if (asset == null || asset.CreatureId.Value == NGuid.Empty)
-                return;
+                return false;
 
             CreatureGuid id = asset.CreatureId;
             bool isSelected = id == selected;
@@ -237,7 +246,7 @@ namespace TSDynamicFoV.TaleSpire
                     (CreatureManager.PlayerCanControlCreature(player, id) || CreatureManager.DoesPlayerOwnCreature(player, id))));
             bool isParty = mode == VisionSourceMode.ActiveParty && CreatureManager.CreatureIsInActiveParty(id);
             if (!isSelected && !isOwned && !isParty)
-                return;
+                return false;
 
             bool limited = localLimited || (isGmMode && visionLimit != null && AnyOwnerLimited(id, owners, visionLimit));
             bool isHidden = false;
@@ -246,6 +255,8 @@ namespace TSDynamicFoV.TaleSpire
             if (CreatureManager.HasInstance && CreatureManager.TryGetCreatureData(id, out CreatureDataV4 data))
             {
                 isHidden = data.StateFlags.ExplicitlyHidden;
+                if (isHidden && !isGmMode)
+                    return false;
                 if (limited)
                 {
                     nativeRange = data.GetRangeForActiveMorph().ToFloat();
@@ -261,7 +272,7 @@ namespace TSDynamicFoV.TaleSpire
                 CreatureIds.Add(id.Value, textId);
             }
 
-            CachedRoster.Add(new CachedCandidateEntry
+            entry = new CachedCandidateEntry
             {
                 Asset = asset,
                 TextId = textId,
@@ -272,56 +283,24 @@ namespace TSDynamicFoV.TaleSpire
                 NativeRange = nativeRange,
                 HasNativeRange = hasNativeRange,
                 Limited = limited
-            });
+            };
+            return true;
         }
 
-        private static void AddCandidate(
-            CreatureBoardAsset asset, CreatureGuid selected, PlayerGuid player, VisionSourceMode mode,
-            bool isGmMode, VisionLimitManager visionLimit, bool localLimited,
-            Dictionary<CreatureGuid, HashSet<PlayerGuid>> owners, float eyeHeightOffset, bool includeNames,
-            List<VisionCandidate> buffer)
+        private static void AppendCandidate(in CachedCandidateEntry entry, float eyeHeightOffset,
+            bool includeNames, List<VisionCandidate> buffer)
         {
-            if (asset == null || asset.CreatureId.Value == NGuid.Empty)
-                return;
-
-            CreatureGuid id = asset.CreatureId;
-            bool isSelected = id == selected;
-            bool isOwned = (mode == VisionSourceMode.OwnedCreatures || (mode == VisionSourceMode.Auto && !isGmMode)) &&
-                (LocalClient.HasControlOfCreature(id) || (player.Value != NGuid.Empty &&
-                    (CreatureManager.PlayerCanControlCreature(player, id) || CreatureManager.DoesPlayerOwnCreature(player, id))));
-            bool isParty = mode == VisionSourceMode.ActiveParty && CreatureManager.CreatureIsInActiveParty(id);
-            if (!isSelected && !isOwned && !isParty)
-                return;
-
-            bool limited = localLimited || (isGmMode && visionLimit != null && AnyOwnerLimited(id, owners, visionLimit));
-            bool isHidden = false;
-            bool hasNativeRange = false;
-            float nativeRange = 0f;
-            if (CreatureManager.HasInstance && CreatureManager.TryGetCreatureData(id, out CreatureDataV4 data))
-            {
-                isHidden = data.StateFlags.ExplicitlyHidden;
-                if (limited)
-                {
-                    nativeRange = data.GetRangeForActiveMorph().ToFloat();
-                    hasNativeRange = nativeRange >= 0f && !float.IsInfinity(nativeRange);
-                }
-            }
-
-            Vector3 eye = ComputeEyeWorldPosition(asset, eyeHeightOffset);
-            if (!CreatureIds.TryGetValue(id.Value, out string textId))
-            {
-                if (CreatureIds.Count >= 1024)
-                    CreatureIds.Clear();
-                textId = id.Value.ToString();
-                CreatureIds.Add(id.Value, textId);
-            }
-
-            string displayName = includeNames ? asset.Name : null;
+            Vector3 eye = ComputeEyeWorldPosition(entry.Asset, eyeHeightOffset);
+            string displayName = null;
             if (includeNames)
+            {
+                displayName = entry.Asset.Name;
                 displayName = string.IsNullOrWhiteSpace(displayName) ? "Creature" : displayName.Trim();
+            }
 
-            buffer.Add(new VisionCandidate(textId, displayName, eye.x, eye.y, eye.z, isSelected, isOwned,
-                isParty, isHidden, nativeRange, hasNativeRange, limited));
+            buffer.Add(new VisionCandidate(entry.TextId, displayName, eye.x, eye.y, eye.z,
+                entry.IsSelected, entry.IsOwned, entry.IsParty, entry.IsHidden,
+                entry.NativeRange, entry.HasNativeRange, entry.Limited));
         }
 
         private static bool AnyOwnerLimited(

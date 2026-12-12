@@ -115,25 +115,12 @@ namespace TSDynamicFoV.Net
             public void Tick(float now, Guid board, int localActor)
             {
                 bool gm = TaleSpireVisionBridge.IsLocalUserGm();
-                bool incoming = false;
-                bool hasUnknownSender = false;
-                lock (_inbox)
-                {
-                    if (_inbox.Count > 0)
-                    {
-                        incoming = true;
-                        foreach (var queued in _inbox)
-                        {
-                            if (!_roomActors.Contains(queued.sender) || !_gmActors.Contains(queued.sender))
-                            {
-                                hasUnknownSender = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                // Check the current board role even for a previously verified sender. Only
+                // drain messages already in this batch, never ones queued after the check.
+                int incoming;
+                lock (_inbox) incoming = _inbox.Count;
 
-                if (hasUnknownSender || _board != board || _localActor != localActor || _localGm != gm || now >= _nextRosterCheck)
+                if (incoming > 0 || _board != board || _localActor != localActor || _localGm != gm || now >= _nextRosterCheck)
                 {
                     _board = board;
                     _localActor = localActor;
@@ -149,7 +136,6 @@ namespace TSDynamicFoV.Net
 
                     var photonToClient = BoardSessionManager.PhotonIdToClientGuid;
                     var clientsModes = BoardSessionManager.ClientsModes;
-                    var clientsPlayers = BoardSessionManager.ClientsPlayerGuids;
                     var others = PhotonNetwork.otherPlayers;
                     if (others != null)
                     {
@@ -161,25 +147,17 @@ namespace TSDynamicFoV.Net
                             if (photonToClient == null || !photonToClient.TryGetValue(player.ID, out var client))
                                 continue;
 
-                            bool isRemoteGm = clientsModes != null &&
-                                clientsModes.TryGetValue(client, out var mode) &&
-                                mode == ClientMode.GameMaster;
-                            if (!isRemoteGm && clientsPlayers != null &&
-                                clientsPlayers.TryGetValue(client, out var playerId) &&
-                                CampaignSessionManager.HasInstance)
-                            {
-                                isRemoteGm = CampaignSessionManager.AreAnyOfPlayersClientsInGmMode(playerId);
-                            }
-
-                            if (isRemoteGm)
+                            // Authority belongs to this client, not every login of its player.
+                            if (clientsModes != null && clientsModes.TryGetValue(client, out var mode) &&
+                                mode == ClientMode.GameMaster)
                                 _gmActors.Add(player.ID);
                         }
                     }
                     _session.SetRoom(board, localActor, gm, _gmActors, _roomActors);
                 }
-                if (incoming)
+                if (incoming > 0)
                 {
-                    for (int i = 0; i < 64; ++i)
+                    for (int i = 0; i < incoming; ++i)
                     {
                         (int sender, byte[] data) packet;
                         lock (_inbox)

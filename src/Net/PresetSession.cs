@@ -65,10 +65,6 @@ namespace TSDynamicFoV.Net
             bool gmSetChanged = !SamePositiveSet(_gmActors, gmActors);
 
             _gmActors.Clear();
-            if (!boardOrActorChanged && board != Guid.Empty)
-            {
-                // Still populate below for both fresh and existing boards.
-            }
             if (board != Guid.Empty && localActor > 0 && gmActors != null)
             {
                 foreach (int actor in gmActors)
@@ -113,6 +109,8 @@ namespace TSDynamicFoV.Net
 
             if (gmSetChanged)
             {
+                if (!IsPublisher && _remote == null)
+                    _nextSend = 0f;
                 _unansweredRequests = 0;
                 _requestInterval = 2f;
                 _lowerGmProbes = 0;
@@ -223,8 +221,8 @@ namespace TSDynamicFoV.Net
                 if (HasLowerIdRemoteGm(out int lowerGmTarget) && _lowerGmProbes < 3 && now >= _nextProbeLowerGm)
                 {
                     _nextProbeLowerGm = now + 3f;
-                    _lowerGmProbes++;
-                    send(lowerGmTarget, PresetPacket.Encode(_board, 0, null));
+                    if (send(lowerGmTarget, PresetPacket.Encode(_board, 0, null)))
+                        _lowerGmProbes++;
                 }
 
                 // Give a lower-ID modded co-GM one probe RTT to reply before broadcasting
@@ -252,8 +250,10 @@ namespace TSDynamicFoV.Net
                 {
                     _nextSend = now + _requestInterval;
                     _requestInterval = Math.Min(12f, _requestInterval * 2f);
-                    _unansweredRequests++;
-                    send(target, PresetPacket.Encode(_board, 0, null));
+                    // A rejected send never reached the GM. Preserve backoff, but do
+                    // not spend the limited unanswered-request budget on a local failure.
+                    if (send(target, PresetPacket.Encode(_board, 0, null)))
+                        _unansweredRequests++;
                 }
             }
         }

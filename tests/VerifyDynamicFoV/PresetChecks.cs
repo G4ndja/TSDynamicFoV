@@ -168,6 +168,23 @@ namespace VerifyDynamicFoV
             previewPlayer.SetRoom(previewBoard, 12, false, Array.Empty<int>(), new[] { 7, 12 });
             check(previewPlayer.HasRemote && previewPlayer.Current.Selected == 0, "Player retains GM preset while GM previews in Player Mode");
 
+            previewPlayer.Receive(7, PresetPacket.Encode(previewBoard, 999, local.Select(1)));
+            check(previewPlayer.Current.Selected == 0, "Preview retains state without granting new GM writes");
+
+            var retry = new PresetSession(local);
+            retry.SetRoom(board, 19, 3);
+            int attempts = 0;
+            for (int i = 0; i < 7; i++)
+                retry.Tick(15f * i, (target, data) => { attempts++; return false; });
+            check(attempts == 7, "Failed deliveries do not exhaust successful request budget");
+            retry.SetRoom(board, 19, 9);
+            int queried = 0;
+            retry.Tick(90.1f, (target, data) => { queried = target; return true; });
+            check(queried == 9, "A replacement GM is queried without waiting on the old timer");
+            for (int i = 1; i < 14; i++)
+                retry.Tick(90.1f + i * 15, (target, data) => { queried++; return true; });
+            check(queried == 14, "Six unanswered successful requests still stop retries");
+
             // GM returns to GM Mode and selects slot 2 -> player updates cleanly.
             soloGm.Edit(soloGm.Local.Select(2));
             soloGm.SetRoom(previewBoard, 7, true, new[] { 7 }, new[] { 7, 12 });

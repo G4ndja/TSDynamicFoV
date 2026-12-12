@@ -166,6 +166,17 @@ namespace TSDynamicFoV.Config
                 8.0f,
                 new ConfigDescription("Transition speed when toggling Field of View on or off.", new AcceptableValueRange<float>(1f, 30f)));
 
+            // Numeric enum entries can survive deserialization after an upgrade.
+            ValidateOption(SourceMode);
+            ValidateOption(DragMode);
+            ValidateOption(PcfQualityMode);
+            ValidateOption(PcssResolution);
+            ValidateNumber(DefaultVisionRangeTiles);
+            ValidateNumber(CaptureRangeTiles);
+            ValidateNumber(RangeFadeTiles);
+            ValidateNumber(SelfRevealRadius);
+            ValidateNumber(FadeSpeed);
+
             var migratedDefaults = config.Bind(
                 "Общие", "MigratedDefaultsV012", false, "Internal migration flag for v0.1.2 range defaults.");
             if (!migratedDefaults.Value)
@@ -230,6 +241,18 @@ namespace TSDynamicFoV.Config
                     config.Remove(definition);
                 }
             }
+        }
+
+        private static void ValidateOption<T>(ConfigEntry<T> entry) where T : struct, Enum
+        {
+            if (!Enum.IsDefined(typeof(T), entry.Value))
+                entry.Value = (T)entry.DefaultValue;
+        }
+
+        private static void ValidateNumber(ConfigEntry<float> entry)
+        {
+            if (!float.IsFinite(entry.Value))
+                entry.Value = (float)entry.DefaultValue;
         }
 
         private static void MigrateDefault<T>(ConfigEntry<T> entry, T oldDefault)
