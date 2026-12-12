@@ -85,6 +85,13 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
+        private float _retryMaskAt;
+
+        internal bool CanRender(Camera camera) =>
+            Time.unscaledTime >= _retryMaskAt &&
+            camera != null && camera.actualRenderingPath == RenderingPath.DeferredShading &&
+            QualitySettings.shadows != ShadowQuality.Disable && QualitySettings.shadowDistance > 0.01f;
+
         public void Render(
             Camera camera,
             bool targetEnabled,
@@ -373,25 +380,36 @@ namespace TSDynamicFoV.Rendering
                 return false;
 
             ReleaseMaskTexture();
-            var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
-                ? RenderTextureFormat.R8
-                : RenderTextureFormat.RHalf;
-            var tex = new RenderTexture(size.x, size.y, 0, format, RenderTextureReadWrite.Linear)
+            // Do not allocate the same failed mask every frame. The plugin uses
+            // the custom backend while native lighting or its mask is unavailable.
+            _maskTexture = TryCreateMask(size, RenderTextureFormat.R8) ?? TryCreateMask(size, RenderTextureFormat.RHalf);
+            if (_maskTexture == null)
             {
-                name = "TSDynamicFoV_NativeMask",
-                hideFlags = HideFlags.HideAndDontSave,
-                filterMode = FilterMode.Bilinear,
-                wrapMode = TextureWrapMode.Clamp
-            };
-            if (!tex.Create())
-            {
-                UnityEngine.Object.Destroy(tex);
+                _retryMaskAt = Time.unscaledTime + 5f;
                 return false;
             }
-
-            _maskTexture = tex;
             _maskSize = size;
             return true;
+        }
+
+        private static RenderTexture TryCreateMask(Vector2Int size, RenderTextureFormat format)
+        {
+            if (!SystemInfo.SupportsRenderTextureFormat(format)) return null;
+            RenderTexture tex = null;
+            try
+            {
+                tex = new RenderTexture(size.x, size.y, 0, format, RenderTextureReadWrite.Linear)
+                {
+                    name = "TSDynamicFoV_NativeMask",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                if (tex.Create()) return tex;
+            }
+            catch (UnityException) { /* Try the next format. */ }
+            if (tex != null) UnityEngine.Object.Destroy(tex);
+            return null;
         }
 
         private void AttachToCamera(Camera camera, bool directMultiply)
@@ -467,6 +485,10 @@ namespace TSDynamicFoV.Rendering
         public void Clear()
         {
             DetachFromCamera();
+            _beforeLightingCmd?.Clear();
+            _compositeCmd?.Clear();
+            if (_material != null && _lastBoundMask != null)
+                _material.SetTexture(NativeMaskId, null);
             ReleaseMaskTexture();
             _retainedSources.Clear();
             _lastBoundMask = null;

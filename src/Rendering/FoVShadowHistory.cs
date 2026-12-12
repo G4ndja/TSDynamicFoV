@@ -23,6 +23,7 @@ namespace TSDynamicFoV.Rendering
         private readonly Vector4[] _sourceParams = new Vector4[FoVLogic.MaxSupportedSources];
         private readonly RenderTexture[] _textures = new RenderTexture[2];
         private int _readIndex;
+        private float _retryAt;
         private RenderTexture _depthCube;
         private Vector2Int _size;
         private int _boardCounter;
@@ -40,8 +41,8 @@ namespace TSDynamicFoV.Rendering
 
         public bool Resize(Vector2Int size)
         {
-            if (size == _size &&
-                (_textures[0] == null || (_textures[0].IsCreated() && _textures[1] != null && _textures[1].IsCreated())))
+            if (size.x > 0 && Time.unscaledTime < _retryAt) return false;
+            if (size == _size && (size.x == 0 || (Active && _textures[0].IsCreated() && _textures[1].IsCreated())))
             {
                 return false;
             }
@@ -51,24 +52,29 @@ namespace TSDynamicFoV.Rendering
             if (size.x == 0)
                 return true;
 
-            for (int i = 0; i < 2; i++)
+            try
             {
-                var texture = new RenderTexture(size.x, size.y, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+                for (int i = 0; i < _textures.Length; i++)
                 {
-                    name = i == 0 ? "TSDynamicFoV_ShadowHistoryA" : "TSDynamicFoV_ShadowHistoryB",
-                    hideFlags = HideFlags.HideAndDontSave,
-                    filterMode = FilterMode.Point,
-                    wrapMode = TextureWrapMode.Clamp
-                };
-                if (!texture.Create())
-                {
-                    UnityEngine.Object.Destroy(texture);
-                    Dispose();
-                    return true;
+                    _textures[i] = new RenderTexture(size.x, size.y, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+                    {
+                        name = i == 0 ? "TSDynamicFoV_ShadowHistoryA" : "TSDynamicFoV_ShadowHistoryB",
+                        hideFlags = HideFlags.HideAndDontSave,
+                        filterMode = FilterMode.Point,
+                        wrapMode = TextureWrapMode.Clamp
+                    };
+                    if (!_textures[i].Create()) return RetryLater();
                 }
-                _textures[i] = texture;
             }
+            catch (UnityException) { return RetryLater(); }
             _readIndex = 0;
+            return true;
+        }
+
+        private bool RetryLater()
+        {
+            Dispose();
+            _retryAt = Time.unscaledTime + 2f;
             return true;
         }
 
@@ -157,6 +163,7 @@ namespace TSDynamicFoV.Rendering
             _sourceCount = 0;
             _size = Vector2Int.zero;
             _readIndex = 0;
+            if (ReferenceEquals(_textures[0], null) && ReferenceEquals(_textures[1], null)) return;
             Shader.SetGlobalTexture(HistoryId, null);
             Shader.SetGlobalTexture(OutputId, null);
             for (int i = 0; i < 2; i++)

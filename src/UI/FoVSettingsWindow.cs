@@ -77,6 +77,7 @@ namespace TSDynamicFoV.UI
 
         private Rect _windowRect = new Rect(24f, 90f, WindowWidth, 390f);
         private Vector2 _scrollPos;
+        private readonly GUI.WindowFunction _drawWindow;
         private bool _isOpen;
         private bool _stylesInitialized;
         private RebindTarget _rebindingTarget = RebindTarget.None;
@@ -169,6 +170,7 @@ namespace TSDynamicFoV.UI
         internal FoVSettingsWindow(FoVSettings settings, PresetSession presets, Action<PresetLibrary> editPresets,
             Action onRecaptureRequested)
         {
+            _drawWindow = DrawWindowContents;
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _presets = presets;
             _editPresets = editPresets;
@@ -275,7 +277,7 @@ namespace TSDynamicFoV.UI
             _windowRect.x = Mathf.Clamp(_windowRect.x, 10f, maxX);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
 
-            _windowRect = GUI.Window(WindowId, _windowRect, DrawWindowContents, string.Empty, _windowStyle);
+            _windowRect = GUI.Window(WindowId, _windowRect, _drawWindow, string.Empty, _windowStyle);
 
             _windowRect.x = Mathf.Clamp(_windowRect.x, 10f, maxX);
             _windowRect.y = Mathf.Clamp(_windowRect.y, 10f, maxY);
@@ -328,8 +330,9 @@ namespace TSDynamicFoV.UI
             if (!_blockerCanvasObj.activeSelf)
                 _blockerCanvasObj.SetActive(true);
 
-            _blockerRect.anchoredPosition = new Vector2(_windowRect.x, Screen.height - _windowRect.y);
-            _blockerRect.sizeDelta = new Vector2(_windowRect.width, _windowRect.height);
+            Vector2 position = new Vector2(_windowRect.x, Screen.height - _windowRect.y);
+            if (_blockerRect.anchoredPosition != position) _blockerRect.anchoredPosition = position;
+            if (_blockerRect.sizeDelta != _windowRect.size) _blockerRect.sizeDelta = _windowRect.size;
         }
 
         private void ProcessHotkeyCapture()

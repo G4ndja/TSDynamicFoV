@@ -43,6 +43,10 @@ namespace TSDynamicFoV
         private bool _shaderReady;
         private bool _wasTargetEnabled;
         private float _currentWeight;
+        private float _releaseIdleAt = -1f;
+        private bool _waitingForBoard;
+        private bool _nativeFallback;
+        private const float IdleReleaseDelay = 3f;
 
         public static Plugin Instance { get; private set; }
         internal static ManualLogSource LogSource { get; private set; }
@@ -82,11 +86,14 @@ namespace TSDynamicFoV
                                _nativeRenderer.Initialize(_shaderLoader.FoVShader);
             }
 
+            Logger.LogInfo($"{PluginName} v{PluginVersion} initialized (shader={_shaderLoader.StatusMessage}).");
+        }
+
+        private void OnEnable()
+        {
             BoardSessionManager.OnCurrentBoardChanged += OnCurrentBoardChanged;
             BoardSessionManager.OnBoardPresentationChanged += OnBoardPresentationChanged;
             RefreshBoardPresentationHook();
-
-            Logger.LogInfo($"{PluginName} v{PluginVersion} initialized (shader={_shaderLoader.StatusMessage}).");
         }
 
         private void LateUpdate()
@@ -98,50 +105,50 @@ namespace TSDynamicFoV
             HandleHotkeys();
             SyncGuiLayoutState();
 
-            if (!_shaderReady)
+            if (!_shaderReady || !TaleSpireVisionBridge.IsBoardReady())
             {
-                _currentWeight = 0f;
-                _wasTargetEnabled = false;
-                _renderer?.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
-                _nativeRenderer?.Clear();
-                _settingsWindow.UsesVisionLimit = false;
+                if (!_waitingForBoard)
+                {
+                    _waitingForBoard = true;
+                    ResetBoardRendering();
+                }
                 return;
             }
-
-            bool boardReady = TaleSpireVisionBridge.IsBoardReady();
-            if (!boardReady)
-            {
-                _currentWeight = 0f;
-                _wasTargetEnabled = false;
-                _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
-                _nativeRenderer.Clear();
-                _settingsWindow.UsesVisionLimit = false;
-                return;
-            }
-
+            _waitingForBoard = false;
             RefreshBoardPresentationHook();
+
+            bool enabledFoV = _settings.Enabled.Value;
+            ShadowPreset preset = _presets.Current.Active;
+            if ((!enabledFoV && _currentWeight <= 0.0001f) ||
+                (preset.Darkness == 0 && preset.Desaturation == 0 && preset.CoolTint == 0))
+            {
+                StopRendering();
+                return;
+            }
 
             bool isGmMode = TaleSpireVisionBridge.IsLocalUserGm();
             int boardSyncCounter = TaleSpireVisionBridge.GetBoardSyncCounter();
 
             VisionSourceMode sourceMode = _settings.SourceMode.Value;
-            TaleSpireVisionBridge.CollectVisionCandidates(
-                sourceMode, isGmMode, 0f, includeNames: false, _candidates, boardSyncCounter);
-            FoVLogic.SelectActiveSources(
-                _candidates,
-                sourceMode,
-                isGmMode,
-                _settings.GmPreviewSelected.Value,
-                _settings.ClampedDefaultVisionRange,
-                _settings.ClampedCaptureRange,
-                FoVLogic.MaxSupportedSources,
-                _activeSources);
+            // Fade using the last valid capture. A disabled effect never needs a roster scan.
+            if (enabledFoV && !(sourceMode == VisionSourceMode.Auto && isGmMode && !_settings.GmPreviewSelected.Value))
+            {
+                TaleSpireVisionBridge.CollectVisionCandidates(
+                    sourceMode, isGmMode, 0f, includeNames: false, _candidates, boardSyncCounter);
+                FoVLogic.SelectActiveSources(
+                    _candidates, sourceMode, isGmMode, _settings.GmPreviewSelected.Value,
+                    _settings.ClampedDefaultVisionRange, _settings.ClampedCaptureRange,
+                    FoVLogic.MaxSupportedSources, _activeSources);
+            }
+            else
+            {
+                _activeSources.Clear();
+            }
 
             _settingsWindow.UsesVisionLimit = _settingsWindow.IsOpen &&
                 _activeSources.Exists(source => source.UsingVisionLimitRange);
 
-            bool hasActiveSources = _activeSources.Count > 0;
-            bool targetEnabled = _settings.Enabled.Value && hasActiveSources;
+            bool targetEnabled = enabledFoV && _activeSources.Count > 0;
             if (targetEnabled && !_wasTargetEnabled)
                 InvalidateCapture();
             _wasTargetEnabled = targetEnabled;
@@ -149,10 +156,32 @@ namespace TSDynamicFoV
             float targetWeight = targetEnabled ? 1f : 0f;
             _currentWeight = Mathf.MoveTowards(_currentWeight, targetWeight, Time.unscaledDeltaTime * _settings.ClampedFadeSpeed);
 
+            if (!targetEnabled && _currentWeight <= 0.0001f)
+            {
+                if (!enabledFoV || (_releaseIdleAt >= 0f && now >= _releaseIdleAt))
+                    StopRendering();
+                else if (_activeBackend.HasValue && _releaseIdleAt < 0f)
+                {
+                    // Keep reusable captures briefly while the GM switches miniatures.
+                    _releaseIdleAt = now + IdleReleaseDelay;
+                    _renderer.Suspend();
+                    _nativeRenderer.Clear();
+                }
+                return;
+            }
+            _releaseIdleAt = -1f;
+            Camera mainCam = TaleSpireVisionBridge.GetMainCamera();
             FoVRenderBackend backend = _settings.RenderBackend.Value;
+            bool fallback = backend == FoVRenderBackend.Native && !_nativeRenderer.CanRender(mainCam);
+            if (fallback)
+            {
+                if (!_nativeFallback)
+                    Logger.LogWarning("Native shadows unavailable. Using custom FoV until the camera supports them.");
+                backend = FoVRenderBackend.Custom;
+            }
+            _nativeFallback = fallback;
             SwitchBackendIfNeeded(backend);
 
-            Camera mainCam = TaleSpireVisionBridge.GetMainCamera();
             if (backend == FoVRenderBackend.Native)
             {
                 _nativeRenderer.Render(
@@ -161,7 +190,7 @@ namespace TSDynamicFoV
                     _currentWeight,
                     _activeSources,
                     _settings,
-                    _presets.Current.Active);
+                    preset);
                 return;
             }
 
@@ -192,7 +221,7 @@ namespace TSDynamicFoV
                 _captureService.PackedPosRange,
                 _captureService.PackedParams,
                 _settings,
-                _presets.Current.Active,
+                preset,
                 boardSyncCounter,
                 _captureService.PackedSourceIds,
                 _captureService.PackedLivePos,
@@ -211,7 +240,7 @@ namespace TSDynamicFoV
             Logger.LogInfo($"FoV render backend: {backend}");
             if (backend == FoVRenderBackend.Native)
             {
-                _renderer.UpdateFrame(null, false, 0f, null, 0, null, null, _settings);
+                _renderer.Suspend();
                 _captureService.ReleaseGpuCache();
             }
             else
@@ -297,22 +326,42 @@ namespace TSDynamicFoV
                 _settingsWindow.IsOpen = !_settingsWindow.IsOpen;
         }
 
-        private void OnCurrentBoardChanged()
+        private void StopRendering()
         {
-            _presetSync?.Dispose();
+            _wasTargetEnabled = false;
+            _currentWeight = 0f;
+            _releaseIdleAt = -1f;
+            if (_settingsWindow != null) _settingsWindow.UsesVisionLimit = false;
+            if (!_activeBackend.HasValue) return;
+            _renderer.Suspend();
+            _nativeRenderer.Clear();
+            _captureService.ReleaseGpuCache();
+            _activeBackend = null;
+            _nativeFallback = false;
+            _activeSources.Clear();
+            _candidates.Clear();
+        }
+
+        private void ResetBoardRendering()
+        {
+            StopRendering();
             _captureService?.ResetBoardCache();
-            _nativeRenderer?.Clear();
             InteractiveZoneTracker.Clear();
             OccluderCaptureMeshes.Clear();
             TaleSpireVisionBridge.ClearCaches();
-            _renderer?.InvalidateHistory();
-            _wasTargetEnabled = false;
+        }
+
+        private void OnCurrentBoardChanged()
+        {
+            _presetSync?.Dispose();
+            ResetBoardRendering();
             RefreshBoardPresentationHook();
         }
 
         private void OnBoardPresentationChanged()
         {
-            InvalidateCapture();
+            // A new presentation can reuse the board id and camera.
+            ResetBoardRendering();
             RefreshBoardPresentationHook();
         }
 
@@ -367,7 +416,7 @@ namespace TSDynamicFoV
             }
         }
 
-        private void OnDestroy()
+        private void OnDisable()
         {
             try
             {
@@ -392,10 +441,17 @@ namespace TSDynamicFoV
                 _subscribedBoardPresentation = null;
             }
 
-            Config.SettingChanged -= OnConfigSettingChanged;
+            if (_settingsWindow != null) _settingsWindow.IsOpen = false;
+            useGUILayout = false;
             _presetSync?.Dispose();
+            ResetBoardRendering();
             if (_saveConfigAt >= 0f || _presetsDirty)
                 FlushConfigToDisk();
+        }
+
+        private void OnDestroy()
+        {
+            Config.SettingChanged -= OnConfigSettingChanged;
             _escapeGuard?.Dispose();
             _settingsWindow?.Dispose();
             _nativeRenderer?.Dispose();
@@ -407,7 +463,10 @@ namespace TSDynamicFoV
             InjectionFlagHelper.Shutdown();
 
             if (Instance == this)
+            {
                 Instance = null;
+                LogSource = null;
+            }
         }
     }
 }

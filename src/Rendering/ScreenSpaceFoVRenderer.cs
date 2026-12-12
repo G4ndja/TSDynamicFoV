@@ -105,6 +105,18 @@ namespace TSDynamicFoV.Rendering
             return true;
         }
 
+        internal void Suspend()
+        {
+            DetachCommandBuffer();
+            _history.Dispose();
+            _cmdBuffer?.Clear();
+            if (_material == null || _lastDepthCube == null) return;
+            _material.SetTexture(_singleCubeEnabled ? CubeId : CubeArrayId, null);
+            _material.SetTexture(_singleCubeEnabled ? LowCubeId : LowCubeArrayId, null);
+            _material.SetTexture(_singleCubeEnabled ? CoarseCubeId : CoarseCubeArrayId, null);
+            ResetUniformCache();
+        }
+
         internal void UpdateFrame(
             Camera camera,
             bool shouldRender,
@@ -132,8 +144,8 @@ namespace TSDynamicFoV.Rendering
                 effectiveWeight <= 0.0001f ||
                 settings == null || preset == null)
             {
-                DetachCommandBuffer();
-                _history.Dispose();
+                if (_cmdAttached || _history.Active)
+                    Suspend();
                 return;
             }
 
