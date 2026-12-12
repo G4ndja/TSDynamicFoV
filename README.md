@@ -6,6 +6,14 @@
 | :---: | :---: |
 | ![Before — Vanilla TaleSpire](https://raw.githubusercontent.com/G4ndja/TSDynamicFoV/main/docs/before.jpg) | ![After — TSDynamicFoV](https://raw.githubusercontent.com/G4ndja/TSDynamicFoV/main/docs/after.jpg) |
 
+**I recommend using this mod with my other mods!**
+
+**Рекомендую использовать с другими моими модами!**
+
+- [TSDynamicWeatherEffects](https://thunderstore.io/c/talespire/p/TSModding/TSDynamicWeatherEffects/)
+- [TSCustomLut](https://thunderstore.io/c/talespire/p/TSModding/TSCustomLut/)
+- [TSTerrainGenerator](https://thunderstore.io/c/talespire/p/TSModding/TSTerrainGenerator/)
+
 ## English
 
 **TSDynamicFoV** dims the parts of a TaleSpire board your miniatures can't see. Open a door to reveal the room beyond it, or move around a pillar to see what's on the other side.
