@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.6
+
+### English
+
+- Closing a door now refreshes shadows even when you switch back to a previously selected miniature. Small final movements also update the view.
+- **Selected** no longer reveals a hidden miniature's view to a player. Preset sync checks the sending client's GM role and retries failed requests when the GM changes.
+- Party changes preserve existing shadow maps. Two miniatures now need half the space for the main shadow map array. Switching to PCSS spreads the work across frames.
+- Turning the effect off releases its rendering resources after the fade. If native shadows are unavailable, the mod switches to shadow maps.
+
+### Русский
+
+- После закрытия двери тени обновляются и при возврате к ранее выбранной миниатюре. Обзор учитывает даже небольшое смещение в конце движения.
+- В режиме **Выбранная** игрок больше не видит поле зрения скрытой миниатюры. При синхронизации пресетов мод проверяет роль мастера у отправителя и повторяет запросы при смене мастера.
+- При изменении состава партии сохраняются готовые карты теней. Для двух миниатюр основной массив карт занимает вдвое меньше памяти. При переходе на PCSS работа распределяется по нескольким кадрам.
+- При отключении эффекта мод освобождает ресурсы отрисовки после плавного затухания. Если игровые тени недоступны, мод переходит на карты теней.
+
 ## v1.2.5
 
 ### English

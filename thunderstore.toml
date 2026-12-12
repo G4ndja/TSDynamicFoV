@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "TSModding"
 name = "TSDynamicFoV"
-versionNumber = "1.2.5"
+versionNumber = "1.2.6"
 description = "Vibecoded dynamic Field of View mod for TaleSpire. Soft contact-hardening PCSS shadows or fast Native mode, up to 12 party vision sources, and 3 customizable atmosphere presets with automatic GM-to-player sync. EN/RU UI."
 websiteUrl = "https://github.com/G4ndja/TSDynamicFoV"
 containsNsfwContent = false

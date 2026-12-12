@@ -1,6 +1,6 @@
 {
   "name": "TSDynamicFoV",
-  "version_number": "1.2.5",
+  "version_number": "1.2.6",
   "website_url": "https://github.com/G4ndja/TSDynamicFoV",
   "description": "Vibecoded dynamic Field of View mod for TaleSpire. Soft contact-hardening PCSS shadows or fast Native mode, up to 12 party vision sources, and 3 customizable atmosphere presets with automatic GM-to-player sync. EN/RU UI.",
   "dependencies": [
