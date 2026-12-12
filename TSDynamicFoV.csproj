@@ -6,6 +6,7 @@
     <AssemblyName>TSDynamicFoV</AssemblyName>
     <RootNamespace>TSDynamicFoV</RootNamespace>
     <Version>1.2.5</Version>
+    <EnableDefaultItems>false</EnableDefaultItems>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
@@ -15,8 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="unity_shader_builder\**;tests\**" />
-    <None Remove="unity_shader_builder\**;tests\**" />
+    <Compile Include="src/**/*.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,12 +30,14 @@
       <Private>false</Private>
     </Reference>
 
+    <!-- The host supplies these assemblies. Resolve the explicit compile-time
+         references without importing Unity's transitive framework assemblies. -->
     <!-- TaleSpire Managed Assemblies -->
-    <Reference Include="Bouncyrock.TaleSpire.Runtime">
+    <Reference Include="Bouncyrock.TaleSpire.Runtime" ExternallyResolved="true">
       <HintPath>$(TaleSpireManagedDir)\Bouncyrock.TaleSpire.Runtime.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="Bouncyrock.TaleSpire.Homeless.Runtime">
+    <Reference Include="Bouncyrock.TaleSpire.Homeless.Runtime" ExternallyResolved="true">
       <HintPath>$(TaleSpireManagedDir)\Bouncyrock.TaleSpire.Homeless.Runtime.dll</HintPath>
       <Private>false</Private>
     </Reference>

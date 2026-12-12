@@ -2,7 +2,7 @@ param(
     [string]$Configuration = "Release",
     [string]$GameSlug = "talespire",
     [string]$ProfileName = "ModDevMain",
-    [string]$GaleProfileDir = (Join-Path $env:APPDATA "com.kesomannen.gale\talespire\profiles\ModDevMain"),
+    [string]$GaleProfileDir = (Join-Path $env:APPDATA "com.kesomannen.gale\$GameSlug\profiles\$ProfileName"),
     [string]$GaleExe = "C:\Program Files\Gale\gale.exe",
     [switch]$RebuildShader,
     [switch]$SkipGale,
@@ -29,6 +29,14 @@ $Version = $Manifest.version_number
 $ModName = $Manifest.name
 $DllFileName = "$ModName.dll"
 
+if ($ModName -cne "TSDynamicFoV" -or $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Unexpected mod name or version in manifest.json."
+}
+$PackageReadme = Join-Path $ProjectRoot "thunderstore\README.md"
+if ([IO.File]::ReadAllText($ReadmePath) -cne [IO.File]::ReadAllText($PackageReadme)) {
+    throw "README.md and thunderstore/README.md must match."
+}
+
 if ($Manifest.description.Length -gt 250) {
     throw "manifest.json description exceeds Thunderstore 250-char limit ($($Manifest.description.Length) chars)."
 }
@@ -49,26 +57,24 @@ if ($PluginText -match 'PluginVersion\s*=\s*"([^"]+)"') {
     throw "Could not parse PluginVersion in src/Plugin.cs."
 }
 
-if (Test-Path $TomlPath) {
-    $TomlText = Get-Content $TomlPath -Raw -Encoding UTF8
-    if ($TomlText -match 'versionNumber\s*=\s*"([^"]+)"') {
-        $TomlVersion = $Matches[1]
-        if ($TomlVersion -ne $Version) {
-            throw "Version mismatch: thunderstore.toml has '$TomlVersion' but manifest.json has '$Version'."
-        }
-    }
+$TomlText = Get-Content -LiteralPath $TomlPath -Raw -Encoding UTF8
+if ($TomlText -notmatch '(?m)^versionNumber\s*=\s*"([^"]+)"' -or $Matches[1] -ne $Version) {
+    throw "Version mismatch between thunderstore.toml and manifest.json."
+}
+if ($TomlText -notmatch '(?m)^description\s*=\s*"([^"]+)"' -or $Matches[1] -cne $Manifest.description) {
+    throw "Description mismatch between thunderstore.toml and manifest.json."
 }
 
-if ($RebuildShader -or !(Test-Path $ShaderBundlePath)) {
+if ($RebuildShader -or -not (& $BuildShaderScript -CheckOnly)) {
     Write-Host "=== Building Shader AssetBundle ===" -ForegroundColor Cyan
     & $BuildShaderScript
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (& $BuildShaderScript -CheckOnly)) {
         throw "Shader AssetBundle build failed."
     }
 }
 
 Write-Host "=== Building $ModName v$Version ($Configuration) ===" -ForegroundColor Cyan
-dotnet build $Csproj -c $Configuration --nologo
+dotnet build $Csproj -c $Configuration --nologo "-p:GaleProfileDir=$GaleProfileDir"
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet build failed with exit code $LASTEXITCODE"
 }
@@ -76,6 +82,11 @@ if ($LASTEXITCODE -ne 0) {
 $DllPath = Join-Path $ProjectRoot "bin\$Configuration\netstandard2.1\$DllFileName"
 if (!(Test-Path $DllPath)) {
     throw "Built DLL not found at $DllPath"
+}
+$Checks = Join-Path $ProjectRoot "tests\VerifyDynamicFoV"
+dotnet run --project $Checks -c $Configuration -- $DllPath $ShaderBundlePath
+if ($LASTEXITCODE -ne 0) {
+    throw "Verification failed. Package was not created."
 }
 $BuiltDllLength = (Get-Item $DllPath).Length
 $BuiltDllHash = (Get-FileHash -LiteralPath $DllPath -Algorithm SHA256).Hash
@@ -97,9 +108,7 @@ try {
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ManifestPath, "manifest.json") | Out-Null
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ReadmePath, "README.md") | Out-Null
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $IconPath, "icon.png") | Out-Null
-    if (Test-Path $ChangelogPath) {
-        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ChangelogPath, "CHANGELOG.md") | Out-Null
-    }
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $ChangelogPath, "CHANGELOG.md") | Out-Null
     if (Test-Path $LicensePath) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $LicensePath, "LICENSE") | Out-Null
     }
@@ -125,14 +134,20 @@ if ($null -ne $tsProc) {
 }
 
 $GalePluginsDir = Join-Path $GaleProfileDir "BepInEx\plugins"
-$LegacyPluginDir = Join-Path $GalePluginsDir "LocalDev-$ModName"
-if (Test-Path $LegacyPluginDir) {
-    Remove-Item $LegacyPluginDir -Recurse -Force
-    Write-Host "Removed legacy duplicate folder: $LegacyPluginDir" -ForegroundColor Yellow
+if (!(Test-Path -LiteralPath $GaleExe -PathType Leaf)) {
+    throw "Gale executable not found at $GaleExe"
 }
 
-if (!(Test-Path $GaleExe)) {
-    throw "Gale executable not found at $GaleExe"
+$LegacyPluginDir = Join-Path $GalePluginsDir "LocalDev-$ModName"
+if (Test-Path -LiteralPath $LegacyPluginDir) {
+    $plugins = Get-Item -LiteralPath $GalePluginsDir
+    $legacy = Get-Item -LiteralPath $LegacyPluginDir -Force
+    if (!$legacy.PSIsContainer -or $legacy.Parent.FullName -ne $plugins.FullName -or
+        $legacy.Name -ne "LocalDev-TSDynamicFoV" -or ($legacy.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected legacy plugin location: $LegacyPluginDir"
+    }
+    Remove-Item -LiteralPath $legacy.FullName -Recurse -Force
+    Write-Host "Removed legacy duplicate folder: $LegacyPluginDir" -ForegroundColor Yellow
 }
 
 $InstalledModDir = Join-Path $GalePluginsDir $ModName
@@ -159,7 +174,7 @@ function Test-GaleInstalledMod {
         $m = Get-Content $ManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
         $dllItem = Get-Item $DllFile
         $actualHash = (Get-FileHash -LiteralPath $DllFile -Algorithm SHA256 -ErrorAction Stop).Hash
-        if ($m.version_number -ne $ExpectedVersion -or $actualHash -ne $ExpectedDllHash) {
+        if ($m.name -cne $ModName -or $m.version_number -ne $ExpectedVersion -or $actualHash -ne $ExpectedDllHash) {
             return $false
         }
 
@@ -180,7 +195,7 @@ function Test-GaleInstalledMod {
 }
 
 $galeAlreadyRunning = $null -ne (Get-Process -Name "gale" -ErrorAction SilentlyContinue)
-$argList = @("--game", $GameSlug, "--profile", $ProfileName, "--install", "`"$ZipPath`"")
+$argList = @("--game", "`"$GameSlug`"", "--profile", "`"$ProfileName`"", "--install", "`"$ZipPath`"")
 if (-not $galeAlreadyRunning) {
     $argList += "--no-gui"
 }
@@ -190,7 +205,7 @@ if ($Launch) {
 
 Write-Host "=== Importing into Gale ($GameSlug / $ProfileName) ===" -ForegroundColor Cyan
 $importStartUtc = (Get-Date).ToUniversalTime()
-$proc = Start-Process -FilePath $GaleExe -ArgumentList ($argList -join " ") -PassThru -NoNewWindow
+$proc = Start-Process -FilePath $GaleExe -ArgumentList ($argList -join " ") -PassThru -WindowStyle Hidden
 $null = $proc.Handle
 
 $verified = $false
